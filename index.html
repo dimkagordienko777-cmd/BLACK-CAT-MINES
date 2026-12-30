@@ -43,6 +43,7 @@
   <button data-k="Digit1" style="right:108px; bottom:calc(82px + env(safe-area-inset-bottom))">A</button>
   <button data-k="Digit2" style="right:178px; bottom:calc(82px + env(safe-area-inset-bottom))">B</button>
   <button data-k="KeyQ" style="right:108px; bottom:calc(144px + env(safe-area-inset-bottom))">КИРКА</button>
+  <button data-k="KeyR" id="lbtn" hidden style="right:178px; bottom:calc(144px + env(safe-area-inset-bottom))">ЛЕВОЕ<br>КОПЬЁ</button>
   <button data-k="KeyX" style="right:14px; bottom:calc(176px + env(safe-area-inset-bottom))">X</button>
   <button data-k="KeyY" style="right:14px; bottom:calc(240px + env(safe-area-inset-bottom))">ЛОББИ</button>
 </div>
@@ -368,6 +369,13 @@ const SFX = (() => {
     zap: () => { tone(900 + Math.random() * 900, 0.07, 'sawtooth', 0.08, -500); noise(0.06, 5000, 0.18); },
     poof: () => { noise(0.35, 1200, 0.45); tone(420, 0.3, 'triangle', 0.18, -300); },
     grab: () => tone(440, 0.07, 'triangle', 0.14, 220),
+    growl: () => { tone(105, 0.55, 'sawtooth', 0.2, -45); noise(0.45, 320, 0.3); },
+    meow: () => { tone(620, 0.14, 'triangle', 0.16, 300); tone(920, 0.26, 'triangle', 0.14, -420, 0.13); },
+    hook: () => { noise(0.22, 1500, 0.35); tone(300, 0.25, 'triangle', 0.14, 500); },
+    clank: () => { tone(1500, 0.09, 'square', 0.1, -300); tone(2100, 0.14, 'sine', 0.1, -200, 0.02); noise(0.06, 3500, 0.2); },
+    puff: () => { noise(0.18, 700, 0.22); tone(240, 0.2, 'sine', 0.12, 190); },
+    pop: () => { noise(0.14, 2500, 0.9); noise(0.3, 400, 0.6); tone(180, 0.18, 'square', 0.25, -140); },
+    drill: () => { tone(230, 0.2, 'sawtooth', 0.09, 60); tone(470, 0.2, 'square', 0.04, -70); noise(0.18, 3200, 0.1); },
     grind: () => { noise(0.3, 700, 0.3); tone(110, 0.3, 'sawtooth', 0.09, 45); },
     portal: () => { tone(260, 0.4, 'sine', 0.2, 620); tone(390, 0.35, 'sine', 0.12, 700, 0.07); },
     join: () => { tone(600, 0.1, 'sine', 0.15); tone(900, 0.14, 'sine', 0.15, 0, 0.1); }
@@ -461,10 +469,28 @@ const CRYSTALS = [
   { n: 'Алмаз', v: 750, c: [0.75, 1.0, 1.0] }, { n: 'Обсидиан', v: 1000, c: [0.34, 0.1, 0.46] }
 ];
 
+/* мешки для руды и кирки продаются в лавке рядом с машиной */
+const BAGS = [
+  { name: 'Карманный мешок', cap: 10, price: 0 },
+  { name: 'Мешок на 30', cap: 30, price: 500 },
+  { name: 'Мешок на 100', cap: 100, price: 3000 },
+  { name: 'Мешок на 1000', cap: 1000, price: 15000 }
+];
+/* dmg: урон по жиле за удар (у жилы 3), gems: сколько кристаллов падает, hit: урон по монстрам шахты */
+const PICKS = [
+  { name: 'Деревянная', price: 0, dmg: 1, gems: 3, hit: 1, c: [0.72, 0.5, 0.26], core: [0.42, 0.26, 0.13], glow: 0.05 },
+  { name: 'Железная', price: 800, dmg: 1.5, gems: 4, hit: 2, c: [0.75, 0.8, 0.86], core: [0.28, 0.3, 0.36], glow: 0.25 },
+  { name: 'Обсидиановая', price: 5000, dmg: 3, gems: 5, hit: 3, c: [0.42, 0.14, 0.66], core: [0.1, 0.05, 0.17], glow: 0.45 },
+  { name: 'Рубиновая', price: 20000, dmg: 3, gems: 7, hit: 5, c: [1.0, 0.06, 0.17], core: [0.95, 0.7, 0.2], glow: 0.8 }
+];
+const SHOP = { x: 5.96, z: -2.4 };
+/* подставка в лобби: подошёл и стал монстром, который на ней стоит */
+const STAND = [-4.3, 0, -5.1];
+
 /* портал в песочницу на западной стене лобби и сама песочница (отдельная арена далеко справа) */
 const PORTAL = { x: -6, z: -3.5 };
 const ARENA = { x: 40, half: 9, edge: 22, spawn: [40, 0, 4] };
-const pedestalAt = i => [ARENA.x - 7 + i * 2, 0.5, -7.4];
+const pedestalAt = i => [ARENA.x - 8 + i * 1.6, 0.5, -7.4];
 
 const World = {
   colliders: [], nodes: [],
@@ -555,7 +581,26 @@ function buildWorld() {
   /* тумбы под экранами ниже их нижнего края (0.36 и 0.31), иначе прячут нижние кнопки */
   box(-2.3, 0.17, -5.83, 1.6, 0.34, 0.34, metal);
   box(-5.83, 0.15, 0.5, 0.34, 0.3, 1.7, wood);
-  box(-4.3, 0.15, -5.1, 0.8, 0.3, 0.8, [0.14, 0.12, 0.2]); deco(-4.3, 0.31, -5.1, 0.62, 0.02, 0.62, gold, 0.4);
+  box(STAND[0], 0.15, STAND[2], 0.8, 0.3, 0.8, [0.14, 0.12, 0.2]); deco(STAND[0], 0.31, STAND[2], 0.62, 0.02, 0.62, gold, 0.4);
+  /* лавка шахтёра: прилавок ниже экрана, на стене четыре кирки, рядом мешки */
+  box(5.66, 0.17, SHOP.z, 0.64, 0.34, 1.5, [0.34, 0.2, 0.14]);
+  deco(5.335, 0.29, SHOP.z, 0.02, 0.05, 1.52, gold, 0.4);
+  PICKS.forEach((pk, i) => {
+    const z = SHOP.z - 0.6 + i * 0.4;
+    GFX.staticShape('cyl', [5.955, 2.06, z], [0.035, 0.4, 0.035], wood);
+    deco(5.95, 2.24, z, 0.05, 0.075, 0.08, pk.core, pk.glow * 0.5);
+    for (const k of [-1, 1]) GFX.staticShape('cone', [5.95, 2.225, z + k * 0.105], [0.05, 0.15, 0.05], pk.c, pk.glow, Q.x(k * 1.85));
+  });
+  for (const [x, z, r] of [[5.72, -1.3, 0.13], [5.7, -3.5, 0.19], [5.68, -3.98, 0.25]]) {
+    const cloth = [0.62, 0.5, 0.3];
+    GFX.staticShape('ball', [x, r * 0.95, z], [r * 2.15, r * 1.95, r * 2.15], cloth);
+    GFX.staticShape('ball', [x, r * 1.6, z], [r * 1.35, r * 1.3, r * 1.35], cloth);
+    GFX.staticShape('cyl', [x, r * 2.22, z], [r * 0.56, r * 0.13, r * 0.56], [0.85, 0.72, 0.4]);
+    for (const [dx, dz, t] of [[-0.14, 0.04, 0.5], [0.12, -0.08, -0.45], [0.02, 0.14, 0.1]])
+      GFX.staticShape('cone', [x + dx * r, r * 2.45, z + dz * r], [r * 0.34, r * 0.48, r * 0.34], cloth, 0, Q.z(t));
+  }
+  for (const [dx, dz, c] of [[-0.06, 0.03, [0.35, 0.85, 0.95]], [0.05, -0.05, [0.62, 0.3, 0.95]], [0.04, 0.07, [0.08, 0.85, 0.38]]])
+    GFX.staticShape('gem', [5.7 + dx, 0.45, -3.5 + dz], [0.055, 0.12, 0.055], c, 0.6, Q.z(dx * 4));
   /* машина: руда падает в воронку, вылетают болты (шестерёнки крутятся в main.js) */
   box(5.62, 0.21, 0, 0.76, 0.42, 1.3, [0.24, 0.27, 0.36]);
   deco(5.62, 0.43, 0, 0.56, 0.02, 1.02, [0.03, 0.02, 0.05]);
@@ -610,10 +655,6 @@ function buildWorld() {
     for (const [dx, dz] of [[-0.15, 0.13], [-0.055, 0.2], [0.055, 0.2], [0.15, 0.13]]) GFX.staticShape('cyl', [x + dx, 0.008, z + dz], [0.085, 0.012, 0.095], col, 0.4);
   };
   for (let i = 0; i < 6; i++) paw(i % 2 ? 0.28 : -0.28, 0.7 + i * 0.8, [0.75, 0.55, 0.18]);
-  for (let i = 0; i < 26; i++) {
-    const left = i % 2, z = 10.8 + R() * 16.4, y = 3.6 + R() * 2;
-    cluster(left ? -8.9 : 8.9, y, z, CRYSTALS[Math.floor(R() * CRYSTALS.length)].c, 0.22, 0.8);
-  }
   /* камни и сталактиты (только красота) */
   for (let i = 0; i < 150; i++) {
     const side = Math.floor(R() * 3), y = (R() < 0.45 ? -6 : 0) + R() * 0.35;
@@ -657,6 +698,14 @@ function buildWorld() {
   N(-5, -5.2, 10.05, 0, 0, 1, 8); N(5, -4.9, 10.05, 0, 0, 1, 9);
   N(-5, -5.97, 22, 0, 1, 0, 9); N(5, -5.97, 17, 0, 1, 0, 10); N(0, -5.97, 25, 0, 1, 0, 11); N(-2, -5.97, 13, 0, 1, 0, 8);
   N(0, -2.97, 19, 0, 1, 0, 12);
+  /* руда под самым потолком: долезть по стене (или долететь) и добить, как любую другую */
+  for (let i = 0; i < 26; i++) {
+    const left = i % 2, z = 11 + (i >> 1) * 1.25 + R() * 0.5, y = 3.6 + R() * 1.8;
+    N(left ? -8.95 : 8.95, y, z, left ? 1 : -1, 0, 0, Math.floor(R() * 9));
+  }
+  /* мостик от ступенек к алмазу на столбе */
+  box(-1.2, -3.06, 18.62, 1.4, 0.12, 0.5, wood);
+  for (const x of [-1.75, -1.2, -0.65]) deco(x, -2.99, 18.62, 0.07, 0.02, 0.56, [0.28, 0.16, 0.08]);
 
   /* порталы: фиолетовая дверь в каменной рамке */
   const violet = [0.42, 0.14, 0.85], frame = [0.16, 0.13, 0.24];
@@ -680,7 +729,7 @@ function buildWorld() {
   }
   for (const [x, z] of [[-4.5, -2.5], [4.5, -2.5], [-4.5, 3.5], [4.5, 3.5]]) { box(A.x + x, 1.1, z, 0.9, 2.2, 0.9, tint(stone)); deco(A.x + x, 2.26, z, 1.04, 0.12, 1.04, gold, 0.4); }
   for (const [x, z] of [[-8, 8], [8, 8], [0, -3.5]]) { box(A.x + x, 0.4, z, 0.8, 0.8, 0.8, tint(wood)); deco(A.x + x, 0.4, z, 0.83, 0.1, 0.83, [0.28, 0.16, 0.08]); }
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < MONSTERS.length; i++) {
     const [x, y, z] = pedestalAt(i);
     box(x, y / 2, z, 0.9, y, 0.9, [0.25, 0.2, 0.38]); deco(x, y + 0.005, z, 0.74, 0.012, 0.74, gold, 0.45);
   }
@@ -703,8 +752,13 @@ const MONSTERS = [
   { name: 'Полужесть', lv: 80, w: 'hybrid', desc: 'Пол-Жестянки, пол-Кувалдыча. Кнопка A: пила. Кнопка B: молот.' },
   { name: 'Алый рыцарь', lv: 100, w: 'spear', desc: 'Кот в красных доспехах. Курок: копья из обеих лап.' },
   { name: 'Топорыш', lv: 120, w: 'axe', desc: 'Вместо правой лапы топор. Касание выбивает.' },
-  { name: 'Разряд', lv: 140, w: 'stun', desc: 'Шокер по курку. 2 с: упал. 5 с: ослаб. 10 с: выбит.' }
+  { name: 'Разряд', lv: 140, w: 'stun', desc: 'Шокер по курку. 2 с: упал. 5 с: ослаб. 10 с: выбит.' },
+  { name: 'Крюк', lv: 160, w: 'hook', desc: 'Кот-пират. Курок или A: крюк на цепи летит недалеко и тащит добычу к тебе.' },
+  { name: 'Танк', lv: 180, w: 'grab', desc: 'Рыжий качок. Схвати кота и нажми курок или A: за 3 секунды он лопнет.' },
+  { name: 'Дрель', lv: 200, w: 'drill', desc: 'Весь красный, вместо правой лапы дрель. Держи курок и касайся.' }
 ];
+/* номера новых монстров в списке */
+const HOOK = 8, TANK = 9, DRILL = 10;
 const FUR_COLORS = [[0.09, 0.08, 0.11], [0.92, 0.9, 0.86], [0.95, 0.55, 0.15], [0.5, 0.52, 0.56], [0.2, 0.45, 0.95], [0.97, 0.45, 0.7], [0.2, 0.75, 0.35], [0.55, 0.25, 0.85]];
 
 /* где сейчас опасная часть оружия (для попаданий) */
@@ -715,15 +769,70 @@ function weaponSegments(mon, hands, s, ext, extA, extB) {
   if ((w === 'saw' && ext > 0.6) || (w === 'hybrid' && extA > 0.6)) out.push({ kind: 'saw', a: at(R, 0, 0, -0.1), b: at(R, 0, 0, -0.58), r: 0.07 * s });
   if (w === 'hammer' || (w === 'hybrid' && extB > 0.6)) out.push({ kind: 'hammer', a: at(R, 0, -0.12, -0.42), b: at(R, 0, 0.12, -0.42), r: 0.1 * s });
   if (w === 'axe') out.push({ kind: 'axe', a: at(R, 0, 0.02, -0.4), b: at(R, 0, -0.18, -0.4), r: 0.08 * s });
-  if (w === 'spear' && ext > 0.6) for (const h of hands) out.push({ kind: 'spear', a: at(h, 0, 0, -0.1), b: at(h, 0, 0, -0.9), r: 0.05 * s });
+  /* копья по одному: extA левое, extB правое */
+  if (w === 'spear') [extA, extB].forEach((e, i) => { if (e > 0.6) out.push({ kind: 'spear', a: at(hands[i], 0, 0, -0.1), b: at(hands[i], 0, 0, -0.9), r: 0.05 * s }); });
+  if (w === 'drill' && ext > 0.6) out.push({ kind: 'drill', a: at(R, 0, 0, -0.1), b: at(R, 0, 0, -0.48), r: 0.08 * s });
   if (w === 'stun' && ext > 0.6) out.push({ kind: 'stun', a: at(R, 0, 0, -0.15), b: at(R, 0, 0, -0.38), r: 0.08 * s });
   return out;
+}
+
+/* поворот, который смотрит передом (-z) вдоль направления d */
+function aimQ(d) {
+  if (d[2] > 0.999) return Q.y(Math.PI);
+  const q = [d[1], -d[0], 0, 1 - d[2]], l = Math.hypot(...q);
+  return q.map(v => v / l);
+}
+/* крюк-кошка: втулка, шип вперёд и четыре гнутых лезвия с зазубринами. F: рамка, перед по -z */
+function drawGrapple(F) {
+  const P = GFX.part, flat = Q.x(-Math.PI / 2), back = Q.x(Math.PI / 2), steel = [0.78, 0.83, 0.9], bright = [0.95, 0.97, 1], dark = [0.25, 0.27, 0.34];
+  P('cyl', F, 0, 0, 0, 0.07, 0.075, 0.07, dark, 0, flat);
+  P('cyl', F, 0, 0, 0.025, 0.085, 0.022, 0.085, [0.86, 0.66, 0.22], 0.3, flat);
+  P('cone', F, 0, 0, -0.095, 0.05, 0.12, 0.05, steel, 0.25, flat);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4, c = Math.cos(a), n = Math.sin(a);
+    const at = (r, z) => [c * r, n * r, z];
+    const pts = [at(0, -0.02), at(0.095, -0.09), at(0.17, -0.05), at(0.188, 0.035)];
+    for (let k = 0; k < 3; k++) GFX.seg(pts[k], pts[k + 1], 0.036 - k * 0.005, steel, 0.25, F);
+    P('cone', F, c * 0.185, n * 0.185, 0.078, 0.032, 0.09, 0.032, bright, 0.4, back);
+    P('cone', F, c * 0.15, n * 0.15, -0.03, 0.024, 0.05, 0.024, bright, 0.3, back);
+  }
+}
+/* цепь от лапы до крюка: звенья через одно повёрнуты */
+function drawChain(a, b, s, pre) {
+  const d = V.sub(b, a), len = V.len(d);
+  if (len < 0.05) return;
+  const q = aimQ(V.mul(d, 1 / len)), step = 0.075 * s, n = Math.min(90, Math.floor(len / step));
+  for (let i = 0; i <= n; i++) {
+    const p = V.lerp(a, b, Math.min(1, (i + 0.5) * step / len));
+    GFX.part('cube', pre, p[0], p[1], p[2], 0.04 * s, 0.015 * s, 0.062 * s, i % 2 ? [0.55, 0.59, 0.68] : [0.8, 0.84, 0.92], 0.2, Q.mul(q, Q.z(i % 2 ? Math.PI / 2 : 0)));
+  }
+}
+/* как монстр держит лапы на подставке */
+function showHands(mon, head, yq) {
+  const at = (x, y, z, q = yq) => ({ p: V.add(head, Q.rot(yq, [x, y, z])), q });
+  /* Танк играет мускулами */
+  if (mon === TANK) return [-1, 1].map(k => at(k * 0.37, -0.11, -0.05, Q.mul(yq, Q.x(1.2))));
+  const hands = [at(-0.25, -0.4, -0.18), at(0.25, -0.4, -0.18)];
+  if (mon === HOOK) hands[1] = at(0.31, -0.2, -0.2, Q.mul(yq, Q.mul(Q.y(-0.35), Q.x(0.45))));
+  if (mon === DRILL) hands[1] = at(0.27, -0.3, -0.24, Q.mul(yq, Q.y(-0.5)));
+  return hands;
 }
 
 /* рабочая часть кирки: от верхнего острия до нижнего */
 function pickSegment(hand, s) {
   const at = y => V.add(hand.p, Q.rot(hand.q, [0, y * s, -0.39 * s]));
   return { a: at(0.2), b: at(-0.2) };
+}
+
+/* кирка в рамке лапы F: чем дороже, тем ярче */
+function drawPick(F, tier, T = 0) {
+  const P = GFX.part, pk = PICKS[tier], flat = Q.x(-Math.PI / 2);
+  P('cyl', F, 0, 0, -0.17, 0.038, 0.52, 0.038, [0.5, 0.31, 0.15], 0, flat);
+  P('cyl', F, 0, 0, 0.02, 0.047, 0.13, 0.047, [0.27, 0.15, 0.09], 0, flat);
+  P('cube', F, 0, 0, -0.4, 0.062, 0.095, 0.072, pk.core, pk.glow * 0.5);
+  P('cone', F, 0, 0.138, -0.387, 0.052, 0.2, 0.062, pk.c, pk.glow, Q.x(0.32));
+  P('cone', F, 0, -0.138, -0.387, 0.052, 0.2, 0.062, pk.c, pk.glow, Q.x(Math.PI - 0.32));
+  if (tier === 3) P('gem', F, 0, 0, -0.46, 0.055, 0.085, 0.055, [1, 0.45, 0.5], 1, Q.z(T * 3));
 }
 
 /* o.pick: в правой лапе кирка, оружие монстра убрано */
@@ -739,9 +848,10 @@ function drawCat(o) {
   const mine = o.color, black = [0.04, 0.03, 0.05], white = [0.96, 0.96, 1], pink = [1, 0.5, 0.62];
   const metal = [0.55, 0.6, 0.68], steel = [0.75, 0.8, 0.86], darkMetal = [0.28, 0.3, 0.36], rust = [0.6, 0.3, 0.13], wood = [0.5, 0.31, 0.15];
   const purple = [0.26, 0.11, 0.36], orange = [0.96, 0.52, 0.1], ash = [0.46, 0.45, 0.5], leather = [0.27, 0.15, 0.09], crimson = [0.82, 0.08, 0.1], brown = [0.46, 0.29, 0.17], night = [0.08, 0.08, 0.14], yellow = [1, 0.86, 0.1];
-  const fur = [mine, metal, purple, ash, ash, crimson, brown, night][o.mon];
-  const light = fur.map(v => v * 0.55 + 0.42);
-  const eyeCol = [[0.55, 1, 0.45], yellow, [1, 0.15, 0.1], white, white, [1, 0.95, 0.8], [0.95, 0.9, 0.6], [0.3, 1, 1]][o.mon];
+  const teal = [0.2, 0.42, 0.52], ginger = [0.97, 0.52, 0.12], stripe = [0.72, 0.3, 0.05], red = [0.9, 0.07, 0.05], deepRed = [0.55, 0.02, 0.03], navy = [0.1, 0.15, 0.42], flat = Q.x(-Math.PI / 2);
+  const fur = [mine, metal, purple, ash, ash, crimson, brown, night, teal, ginger, red][o.mon];
+  const light = o.mon === DRILL ? [1, 0.3, 0.2] : fur.map(v => v * 0.55 + 0.42);
+  const eyeCol = [[0.55, 1, 0.45], yellow, [1, 0.15, 0.1], white, white, [1, 0.95, 0.8], [0.95, 0.9, 0.6], [0.3, 1, 1], [1, 0.82, 0.2], [0.55, 1, 0.4], [1, 0.97, 0.75]][o.mon];
 
   const ears = (F, c, x = 0.09, y = 0.15, only = 0) => {
     for (const k of only ? [only] : [-1, 1]) {
@@ -842,11 +952,54 @@ function drawCat(o) {
       P('cube', H, -0.07, 0.01, -0.166, 0.01, 0.12, 0.006, [0.92, 0.66, 0.6], 0.25, Q.z(-0.55));
       muzzle(H, -0.045, -0.135);
       P('ball', H, 0, -0.12, -0.085, 0.2, 0.11, 0.11, fur.map(v => v * 0.55));
-    } else {
+    } else if (o.mon === 7) {
       P('ball', H, 0, 0, 0, 0.3, 0.28, 0.28, fur);
       ears(H, fur, 0.095);
       for (const k of [-1, 1]) { P('cone', H, k * 0.11, 0.21, 0, 0.04, 0.05, 0.03, yellow, 0.8, Q.z(-k * 0.25)); eye(H, k, 0.015, -0.128, 0.068); }
       muzzle(H, -0.055, -0.128);
+    } else if (o.mon === HOOK) {
+      /* пират: красная бандана в горошек, повязка на глазу и серьга */
+      const cloth = [0.85, 0.08, 0.1];
+      P('ball', H, 0, 0, 0, 0.31, 0.27, 0.28, fur);
+      ears(H, fur, 0.14, 0.11);
+      P('ball', H, 0, 0.082, 0.006, 0.305, 0.16, 0.29, cloth);
+      P('cube', H, 0, 0.062, -0.118, 0.24, 0.034, 0.045, cloth);
+      for (const [x, y, z] of [[-0.075, 0.125, -0.092], [0.05, 0.146, -0.072], [0.11, 0.1, -0.082], [-0.01, 0.163, 0.01], [-0.11, 0.11, 0.02]]) P('ball', H, x, y, z, 0.028, 0.028, 0.028, white, 0.2);
+      P('ball', H, 0.158, 0.055, 0.075, 0.065, 0.058, 0.058, cloth);
+      for (const k of [-1, 1]) P('cube', H, 0.19, 0.035 + k * 0.03, 0.095, 0.075, 0.024, 0.014, cloth, 0, Q.z(k * 0.55 - 0.25));
+      eye(H, 1, 0.01, -0.13, 0.068);
+      P('ball', H, -0.068, 0.012, -0.136, 0.1, 0.086, 0.036, black);
+      P('cube', H, 0, 0.047, -0.147, 0.29, 0.016, 0.012, black, 0, Q.z(-0.3));
+      P('ball', H, 0.162, -0.035, -0.01, 0.022, 0.05, 0.05, [1, 0.8, 0.2], 0.6);
+      muzzle(H, -0.052, -0.135);
+    } else if (o.mon === TANK) {
+      /* качок: широкая челюсть, полоски на лбу и белая повязка */
+      P('ball', H, 0, 0, 0, 0.31, 0.26, 0.28, fur);
+      P('ball', H, 0, -0.062, -0.025, 0.3, 0.15, 0.23, fur);
+      ears(H, fur, 0.105, 0.135);
+      for (const k of [-1, 0, 1]) P('cube', H, k * 0.042, 0.11, -0.098, 0.018, 0.055, 0.03, stripe, 0, Q.z(-k * 0.35));
+      P('cyl', H, 0, 0.062, 0, 0.318, 0.04, 0.29, white);
+      P('cyl', H, 0, 0.062, 0, 0.322, 0.014, 0.294, [0.9, 0.1, 0.1]);
+      for (const k of [-1, 1]) P('cube', H, 0.04 + k * 0.025, 0.02, 0.16, 0.032, 0.11, 0.012, white, 0, Q.z(k * 0.35));
+      for (const k of [-1, 1]) eye(H, k, 0.008, -0.132, 0.056, eyeCol, deepRed);
+      muzzle(H, -0.056, -0.138);
+    } else {
+      /* красный кот в строительной каске и очках */
+      P('ball', H, 0, 0, 0, 0.3, 0.27, 0.28, fur);
+      ears(H, fur, 0.155, 0.1);
+      P('ball', H, 0, 0.09, 0.006, 0.285, 0.18, 0.285, deepRed);
+      P('cyl', H, 0, 0.078, -0.006, 0.34, 0.024, 0.35, deepRed);
+      P('cube', H, 0, 0.175, 0.006, 0.042, 0.032, 0.19, red);
+      P('cyl', H, 0, 0.122, -0.134, 0.072, 0.04, 0.072, black, 0, flat);
+      P('cyl', H, 0, 0.122, -0.15, 0.052, 0.02, 0.052, [1, 0.95, 0.65], 1, flat);
+      for (const k of [-1, 1]) {
+        P('cyl', H, k * 0.066, 0.008, -0.128, 0.11, 0.03, 0.1, deepRed, 0, flat);
+        P('cyl', H, k * 0.066, 0.008, -0.144, 0.078, 0.012, 0.07, eyeCol, 1, flat);
+        P('cube', H, k * 0.066, 0.008, -0.152, 0.012, 0.05, 0.004, black);
+        P('cube', H, k * 0.066, 0.07, -0.142, 0.105, 0.02, 0.02, black, 0, Q.z(k * 0.3));
+      }
+      P('cube', H, 0, 0.012, -0.142, 0.035, 0.018, 0.012, deepRed);
+      muzzle(H, -0.066, -0.128);
     }
   }
 
@@ -866,6 +1019,24 @@ function drawCat(o) {
     for (const y of [-0.1, 0.03, 0.13]) P('cube', B, 0, y, 0, 0.326, 0.025, 0.236, black);
     for (const x of [-0.09, 0.09]) P('cube', B, x, 0, 0, 0.025, 0.356, 0.236, black);
     P('cube', B, 0, -0.165, 0, 0.33, 0.04, 0.24, brown);
+  } else if (o.mon === HOOK) {
+    /* тельняшка */
+    P('ball', B, 0, 0, 0, 0.33, 0.42, 0.27, white);
+    for (const y of [-0.12, -0.05, 0.02, 0.09, 0.15]) { const f = Math.sqrt(1 - (y / 0.212) ** 2); P('cyl', B, 0, y, 0, 0.335 * f, 0.028, 0.275 * f, navy); }
+    P('cube', B, 0, -0.165, 0, 0.25, 0.04, 0.2, leather);
+    P('cube', B, 0, -0.165, -0.103, 0.05, 0.05, 0.012, yellow, 0.4);
+  } else if (o.mon === TANK) {
+    /* грудь колесом, кубики пресса и плечи */
+    P('ball', B, 0, 0.05, 0, 0.48, 0.34, 0.3, fur);
+    P('ball', B, 0, -0.085, 0, 0.28, 0.25, 0.23, fur);
+    for (const k of [-1, 1]) {
+      P('ball', B, k * 0.09, 0.07, -0.108, 0.18, 0.13, 0.1, light);
+      P('ball', B, k * 0.225, 0.115, 0, 0.2, 0.18, 0.19, fur);
+      for (let i = 0; i < 3; i++) P('ball', B, k * 0.035, -0.035 - i * 0.047, -0.108, 0.06, 0.044, 0.04, light);
+    }
+    for (let i = 0; i < 3; i++) P('cube', B, 0, 0.16 - i * 0.075, 0.138 - i * 0.008, 0.22 - i * 0.03, 0.026, 0.03, stripe);
+    P('cyl', B, 0, -0.185, 0, 0.27, 0.09, 0.225, navy);
+    P('cyl', B, 0, -0.142, 0, 0.275, 0.022, 0.23, yellow, 0.3);
   } else {
     P('ball', B, 0, 0, 0, 0.33, 0.42, 0.27, fur);
     P('ball', B, 0, -0.01, -0.075, 0.2, 0.28, 0.14, light);
@@ -888,26 +1059,34 @@ function drawCat(o) {
     P('cube', B, 0.002, 0.028, -0.148, 0.095, 0.028, 0.016, yellow, 1, Q.z(0.15));
     P('cube', B, 0.016, -0.028, -0.146, 0.03, 0.11, 0.016, yellow, 1, Q.z(-0.6));
   }
-  const legCol = o.mon === 6 ? [0.2, 0.25, 0.45] : fur;
+  const legCol = o.mon === 6 ? [0.2, 0.25, 0.45] : o.mon === HOOK ? navy : fur;
+  const legW = o.mon === TANK ? 0.125 : 0.09;
   for (const k of [-1, 1]) {
     const swing = Math.sin(T * 3 + k) * 0.12;
-    P('cyl', B, k * 0.09, -0.245, 0, 0.09, 0.17, 0.09, o.mon === 4 && k < 0 ? metal : legCol, 0, Q.x(swing));
-    P('ball', B, k * 0.09, -0.34, -0.03 - swing * 0.1, 0.11, 0.075, 0.15, o.mon === 6 ? wood : o.mon === 1 ? darkMetal : fur);
+    P('cyl', B, k * 0.09, -0.245, 0, legW, 0.17, legW, o.mon === 4 && k < 0 ? metal : legCol, 0, Q.x(swing));
+    P('ball', B, k * 0.09, -0.34, -0.03 - swing * 0.1, legW + 0.02, 0.075, 0.15, o.mon === 6 ? wood : o.mon === 1 ? darkMetal : fur);
   }
   for (let i = 0; i < 9; i++) {
     const t = i / 8, sz = 0.075 - t * 0.022;
-    P('ball', B, Math.sin(T * 2.2 + t * 2.5) * 0.09 * t, -0.15 + t * t * 0.34 - t * 0.05, 0.12 + t * 0.29 - t * t * 0.04, sz, sz, sz * 1.25, i > 6 ? mine : fur);
+    P('ball', B, Math.sin(T * 2.2 + t * 2.5) * 0.09 * t, -0.15 + t * t * 0.34 - t * 0.05, 0.12 + t * 0.29 - t * t * 0.04, sz, sz, sz * 1.25, i > 6 && o.mon !== DRILL ? mine : fur);
   }
 
   /* лапы и оружие */
   const armL = o.mon === 4 ? metal : o.mon === 6 ? [0.72, 0.1, 0.1] : fur;
   const armR = o.mon === 6 ? [0.72, 0.1, 0.1] : fur;
   for (const i of [0, 1]) {
-    const k = i ? 1 : -1, F = hands[i];
-    const sh = V.add(bp, Q.rot(yq, [k * 0.165 * s, 0.11 * s, 0]));
+    const k = i ? 1 : -1, F0 = hands[i];
+    /* у Танка лапищи побольше */
+    const F = o.mon === TANK ? M4.mul(M4.create(), F0, M4.trs(M4.create(), [0, 0, 0], Q.id(), 1.4, 1.4, 1.4)) : F0;
+    const sh = V.add(bp, Q.rot(yq, [k * (o.mon === TANK ? 0.235 : 0.165) * s, 0.11 * s, 0]));
     const end = V.add(o.hands[i].p, Q.rot(o.hands[i].q, [0, 0, 0.04 * s]));
-    GFX.seg(sh, end, (o.mon === 3 ? 0.095 : 0.07) * s, i ? armR : armL, 0, pre);
-    if (i === 1 && kind === 'axe') continue;
+    GFX.seg(sh, end, (o.mon === 3 ? 0.095 : o.mon === TANK ? 0.12 : 0.07) * s, i ? armR : armL, 0, pre);
+    if (o.mon === TANK) {
+      /* бицепс */
+      const m = V.lerp(sh, end, 0.45);
+      P('ball', pre, m[0], m[1], m[2], 0.18 * s, 0.18 * s, 0.18 * s, fur);
+    }
+    if (i === 1 && (kind === 'axe' || kind === 'hook' || kind === 'drill')) continue;
     const paw = i ? armR : armL, c = o.mon === 6 ? fur : paw;
     const metalPaw = o.mon === 1 || (o.mon === 4 && i === 0);
     P(metalPaw ? 'cube' : 'ball', F, 0, 0, 0, 0.11, 0.095, 0.12, metalPaw ? darkMetal : c);
@@ -917,7 +1096,7 @@ function drawCat(o) {
     }
     P('ball', F, 0, -0.045, -0.008, 0.062, 0.022, 0.064, pink, 0.2);
   }
-  const R = hands[1], flat = Q.x(-Math.PI / 2);
+  const R = hands[1];
   const saw = e => {
     if (e < 0.02) return;
     P('cube', R, 0, 0, -0.07, 0.12, 0.13, 0.12, orange);
@@ -935,13 +1114,7 @@ function drawCat(o) {
     P('cube', R, 0, 0, -0.42 * e, 0.14 * e, 0.3 * e, 0.14 * e, [0.46, 0.45, 0.52]);
     for (const y of [-0.12, 0.12]) P('cube', R, 0, y * e, -0.42 * e, 0.152 * e, 0.035 * e, 0.152 * e, darkMetal);
   };
-  if (kind === 'pick') {
-    P('cyl', R, 0, 0, -0.17, 0.038, 0.52, 0.038, wood, 0, flat);
-    P('cyl', R, 0, 0, 0.02, 0.047, 0.13, 0.047, leather, 0, flat);
-    P('cube', R, 0, 0, -0.4, 0.062, 0.095, 0.072, darkMetal);
-    P('cone', R, 0, 0.138, -0.387, 0.052, 0.2, 0.062, steel, 0.25, Q.x(0.32));
-    P('cone', R, 0, -0.138, -0.387, 0.052, 0.2, 0.062, steel, 0.25, Q.x(Math.PI - 0.32));
-  }
+  if (kind === 'pick') drawPick(R, o.tier || 0, T);
   if (kind === 'saw') saw(o.ext || 0);
   if (kind === 'hammer') hammer(1);
   if (kind === 'hybrid') { saw(o.extA || 0); hammer(o.extB || 0); }
@@ -951,11 +1124,39 @@ function drawCat(o) {
     P('cube', R, 0, -0.18, -0.4, 0.014, 0.045, 0.18, white, 0.25);
     P('cube', R, 0, 0.055, -0.4, 0.055, 0.07, 0.09, darkMetal);
   }
-  if (kind === 'spear' && (o.ext || 0) > 0.02) for (const F of hands) {
-    const e = o.ext;
+  if (kind === 'spear') hands.forEach((F, i) => {
+    const e = (i ? o.extB : o.extA) || 0;
+    if (e <= 0.02) return;
     P('cone', F, 0, 0, -0.11, 0.15, 0.1, 0.15, crimson, 0.2, flat);
     P('cyl', F, 0, 0, -0.08 - 0.33 * e, 0.036, 0.66 * e, 0.036, wood, 0, flat);
     P('cone', F, 0, 0, -0.08 - 0.75 * e, 0.085, 0.18 * e, 0.085, steel, 0.25, flat);
+  });
+  if (kind === 'hook') {
+    /* кожаная манжета вместо лапы; крюк либо на ней, либо летит на цепи */
+    P('cyl', R, 0, 0, 0.015, 0.12, 0.11, 0.12, leather, 0, flat);
+    P('cyl', R, 0, 0, -0.045, 0.132, 0.024, 0.132, [0.86, 0.66, 0.22], 0.3, flat);
+    if (o.hook) {
+      const from = V.add(o.hands[1].p, Q.rot(o.hands[1].q, [0, 0, -0.07 * s]));
+      const dir = V.norm(V.sub(o.hook, from));
+      drawChain(from, V.sub(o.hook, V.mul(dir, 0.04 * s)), s, pre);
+      const tip = M4.frame(o.hook, aimQ(dir), s);
+      drawGrapple(pre ? M4.mul(M4.create(), pre, tip) : tip);
+    } else {
+      P('cyl', R, 0, 0, -0.11, 0.038, 0.13, 0.038, steel, 0.2, flat);
+      drawGrapple(sub(R, [0, 0, -0.2], Q.id()));
+    }
+  }
+  if (kind === 'drill') {
+    /* мотор и крутящееся сверло */
+    const e = o.ext || 0, spin = e > 0.3 ? T * 24 : 0.5;
+    P('cyl', R, 0, 0, 0.0, 0.155, 0.13, 0.155, deepRed, 0, flat);
+    P('cyl', R, 0, 0, -0.04, 0.165, 0.024, 0.165, darkMetal, 0, flat);
+    P('cyl', R, 0, 0, -0.082, 0.14, 0.03, 0.14, steel, 0.15, flat);
+    P('cone', R, 0, 0, -0.28, 0.13, 0.37, 0.13, [0.62, 0.66, 0.74], 0.1 + e * 0.2, flat);
+    for (let i = 0; i < 6; i++) {
+      const t = i / 6, d = 0.15 * (1 - t * 0.82);
+      P('cyl', R, 0, 0, -0.12 - t * 0.29, d, 0.018, d, i % 2 ? white : darkMetal, i % 2 ? 0.25 : 0, Q.mul(Q.z(spin + i * 1.1), Q.x(-Math.PI / 2 + 0.3)));
+    }
   }
   if (kind === 'stun') {
     const e = o.ext || 0;
@@ -1084,7 +1285,7 @@ const Admin = {
 };
 
 /* Игра: состояние, уровни, админка, панели */
-const MAXLV = 150;
+const MAXLV = 200;
 const levelCost = lv => 40 + lv * 10;
 const totalCost = (a, b) => { let s = 0; for (let l = a; l < b; l++) s += levelCost(l); return s; };
 const SPAWN = [0, 0, -0.6];
@@ -1099,17 +1300,24 @@ const G = {
   items: [], sparks: [], toasts: [], players: new Map(), netBans: new Set(), hitCool: {}, stun: { id: null, t: 0, stage: 0, miss: 0 },
   hold: [null, null], point: [null, null], lastTouch: [null, null], pressCool: [0, 0],
   ext: 0, extA: 0, extB: 0, hyA: false, hyB: false, biteT: 0, bite: 0, swing: 0,
-  term: { view: 'main', look: 0 }, comp: { mode: 'room', digits: '' },
+  term: { view: 'main', look: 0 }, comp: { mode: 'room', digits: '' }, shop: { tab: 'bag' },
   panels: {}, bots: [], saveDirty: false, lastSave: 0, lastNet: 0,
   /* где игрок ('main' или 'sandbox'), кирка, монстр в песочнице, машина */
-  zone: 'main', inMine: false, pick: false, sandboxMon: -1, kills: 0, pedestal: -1, gear: 0, machineUntil: 0
+  zone: 'main', inMine: false, pick: false, sandboxMon: -1, kills: 0, pedestal: -1, gear: 0, machineUntil: 0,
+  /* у подставки в лобби, прицел с телефона, когда снова можно сказать «мешок полон», монстры шахты */
+  atStand: false, tapTarget: null, tapUntil: 0, fullAt: 0, beasts: []
 };
 
 /* ---------- сохранение ---------- */
-G.save = Object.assign({ lv: 1, coins: 0, bag: {}, color: 0, mon: 0, id: null, adminKey: null, bans: [] }, Store.load());
+G.save = Object.assign({ lv: 1, coins: 0, bag: {}, color: 0, mon: 0, id: null, adminKey: null, bans: [], bagTier: 0, pickTier: 0, kills: 0, records: {} }, Store.load());
 if (!G.save.id) G.save.id = Math.random().toString(36).slice(2, 10);
 if (!G.save.bag || typeof G.save.bag !== 'object') G.save.bag = {};
 if (!Array.isArray(G.save.bans)) G.save.bans = [];
+G.save.bagTier = clamp(G.save.bagTier | 0, 0, BAGS.length - 1);
+G.save.pickTier = clamp(G.save.pickTier | 0, 0, PICKS.length - 1);
+G.save.kills = Math.max(0, G.save.kills | 0);
+if (!G.save.records || typeof G.save.records !== 'object') G.save.records = {};
+G.term.look = clamp(G.save.mon | 0, 0, MONSTERS.length - 1);
 const nameOf = id => { let h = 7; for (const c of String(id)) h = (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0; return 'Кот-' + (1000 + h % 9000); };
 const persist = () => { G.saveDirty = true; };
 const isAdmin = () => Admin.ok;
@@ -1127,6 +1335,38 @@ function toast(text, key) {
 }
 const bagCount = () => Object.values(G.save.bag).reduce((a, b) => a + b, 0);
 const bagValue = () => Object.entries(G.save.bag).reduce((a, [t, n]) => a + CRYSTALS[t].v * n, 0);
+const bagCap = () => BAGS[G.save.bagTier].cap;
+const myPick = () => PICKS[G.save.pickTier];
+
+/* ---------- лавка шахтёра ---------- */
+function buyGear(kind, i) {
+  const list = kind === 'bag' ? BAGS : PICKS, key = kind + 'Tier', item = list[i];
+  if (i <= G.save[key]) return;
+  if (G.save.coins < item.price) { SFX.play('deny'); toast('Нужно ещё ' + bolts(item.price - G.save.coins), 'poor'); return; }
+  G.save.coins -= item.price; G.save[key] = i;
+  SFX.play('level');
+  toast(kind === 'bag' ? `Куплен ${item.name.toLowerCase()}!` : `Теперь у тебя ${item.name.toLowerCase()} кирка!`);
+  persist(); dirty('terminal', 'seller', 'shop');
+}
+
+/* ---------- рекорды: ты и все, кто играл с тобой на сервере ---------- */
+const RECORD_ROWS = 6;
+const better = (a, b) => b.lv - a.lv || b.kl - a.kl;
+function noteRecord(id, lv, kl, c) {
+  const all = G.save.records, old = all[id];
+  const now = { lv: Math.max(lv, old ? old.lv : 0), kl: Math.max(kl, old ? old.kl : 0), c };
+  if (old && old.lv === now.lv && old.kl === now.kl && old.c === c) return;
+  all[id] = now;
+  /* храним только лучших, чтобы сохранение не росло */
+  const ids = Object.keys(all);
+  if (ids.length > 30) delete all[ids.sort((a, b) => better(all[a], all[b]))[ids.length - 1]];
+  persist(); dirty('records');
+}
+function recordRows() {
+  const rows = Object.entries(G.save.records).filter(([id]) => id !== G.save.id).map(([id, r]) => ({ name: nameOf(id), lv: r.lv, kl: r.kl, c: r.c }));
+  rows.push({ me: true, name: 'Ты', lv: G.save.lv, kl: G.save.kills, c: G.save.color });
+  return rows.sort(better).map((r, i) => Object.assign(r, { place: i + 1 }));
+}
 
 /* ---------- уровни и монстры ---------- */
 function buy(n) {
@@ -1139,20 +1379,22 @@ function buy(n) {
   if (sv.lv === from) { SFX.play('deny'); toast('Не хватает болтов'); return false; }
   SFX.play('level'); toast('Уровень ' + sv.lv + '!');
   for (const m of MONSTERS) if (m.lv > from && m.lv <= sv.lv) toast('Открыт: ' + m.name + '!');
-  persist(); dirty('terminal');
+  persist(); dirty('terminal', 'shop', 'records');
   return true;
 }
+/* из меню монстров не берут: только подойдя к подставке. В лобби нужен уровень */
 function chooseMonster(i) {
-  if (G.save.lv < MONSTERS[i].lv) { SFX.play('deny'); return; }
-  G.save.mon = i; G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0;
-  toast('Теперь ты: ' + MONSTERS[i].name); SFX.play('join');
+  const m = MONSTERS[i];
+  if (G.save.lv < m.lv) { SFX.play('deny'); toast(`${m.name} открывается на ${m.lv} уровне`, 'stand'); return; }
+  if (G.save.mon === i) return;
+  G.save.mon = G.term.look = i; G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0;
+  toast('Теперь ты: ' + m.name, 'stand'); SFX.play('join');
   persist(); dirty('terminal');
 }
 function chooseSandbox(i) {
   if (G.sandboxMon === i) return;
   G.sandboxMon = i; G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0; G.biteT = 0;
   toast('Теперь ты: ' + MONSTERS[i].name, 'sandmon'); SFX.play('join');
-  dirty('sandbox');
 }
 function sellAll() {
   const v = bagValue();
@@ -1160,7 +1402,7 @@ function sellAll() {
   G.save.coins += v; G.save.bag = {};
   toast('+' + bolts(v));
   machineRun(2.5, 24);
-  persist(); dirty('terminal', 'seller');
+  persist(); dirty('terminal', 'seller', 'shop');
 }
 
 /* ---------- админка ---------- */
@@ -1223,7 +1465,7 @@ function makePanels() {
         p.text(`осталось уровней: ${m.lv - sv.lv}`, W / 2, 340, 32);
         p.text(`нужно ещё болтов: ${fmt(Math.max(0, totalCost(sv.lv, m.lv) - sv.coins))}`, W / 2, 382, 32);
       } else p.text('Все монстры открыты!', W / 2, 340, 34, '#ffd36b');
-      p.btn('look', 60, 430, 310, 110, 'ПОСМОТРЕТЬ', () => { G.term.view = 'look'; G.term.look = sv.mon; });
+      p.btn('look', 60, 430, 310, 110, 'ПОСМОТРЕТЬ', () => { G.term.view = 'look'; });
       p.btn('buy', W - 370, 430, 310, 110, 'КУПИТЬ', () => { G.term.view = 'buy'; }, { fill: '#1f7f9d' });
     } else if (G.term.view === 'buy') {
       p.base('КУПИТЬ УРОВНИ');
@@ -1240,10 +1482,10 @@ function makePanels() {
       p.base(m.name.toUpperCase());
       p.text(`${i + 1} из ${MONSTERS.length}  ·  нужен уровень ${m.lv}`, W / 2, 125, 32, open ? '#8ff0c0' : '#ff9a9a');
       p.wrap(m.desc, W / 2, 190, W - 130, 34, '#fff');
-      p.text(open ? (sv.mon === i ? 'ВЫБРАН' : 'ОТКРЫТ') : `ЗАКРЫТ: ещё ${m.lv - sv.lv} ур.`, W / 2, 345, 38, '#ffd36b');
+      p.text(open ? (sv.mon === i ? 'ЭТО ТЫ' : 'ОТКРЫТ: подойди к подставке') : `ЗАКРЫТ: ещё ${m.lv - sv.lv} ур.`, W / 2, 345, 36, '#ffd36b');
       p.btn('prev', 50, 400, 140, 140, '◀', () => { G.term.look = (i + MONSTERS.length - 1) % MONSTERS.length; }, { size: 56 });
       p.btn('next', W - 190, 400, 140, 140, '▶', () => { G.term.look = (i + 1) % MONSTERS.length; }, { size: 56 });
-      p.btn('pick', 215, 400, W - 430, 68, 'ВЫБРАТЬ', () => chooseMonster(i), { disabled: !open || sv.mon === i, fill: '#1f9d55' });
+      p.text('Он стоит на подставке слева', W / 2, 434, 26, '#c9b8ff');
       p.btn('back', 215, 478, W - 430, 62, 'НАЗАД', () => { G.term.view = 'main'; });
     }
   }, [-2.3, 0.96, -5.96], 0);
@@ -1252,7 +1494,7 @@ function makePanels() {
     const C = G.comp, W = p.cw;
     p.base('КОМПЬЮТЕР');
     p.text('Цвет кота', W / 2, 106, 28, '#c9b8ff');
-    FUR_COLORS.forEach((col, i) => p.btn('col' + i, 57 + i * 93, 126, 78, 78, '', () => { G.save.color = i; persist(); dirty('computer'); },
+    FUR_COLORS.forEach((col, i) => p.btn('col' + i, 57 + i * 93, 126, 78, 78, '', () => { G.save.color = i; persist(); dirty('computer', 'records'); },
       { fill: `rgb(${col.map(v => Math.round(v * 255))})`, ring: G.save.color === i ? '#3dff8b' : null }));
     const n = G.players.size + 1;
     const st = { off: 'не подключён (играешь один)', connecting: `подключаюсь к комнате ${Net.room}…`, on: `комната ${Net.room} · игроков: ${n} · сеть ${'AB'[Net.via]}`, fail: 'не получилось подключиться, проверь интернет', lost: 'связь пропала, зайди ещё раз' }[Net.status];
@@ -1273,7 +1515,7 @@ function makePanels() {
     if (!list.length) p.wrap('Мешок пуст. Копай руду киркой в шахте, бери грипом. Кидай в машину или жми кнопку.', W / 2, 150, W - 100, 28, '#c9b8ff');
     list.slice(0, 5).forEach(([t, n], i) => p.text(`${CRYSTALS[t].n} × ${n} = ${fmt(CRYSTALS[t].v * n)}`, W / 2, 112 + i * 40, 30, `rgb(${CRYSTALS[t].c.map(v => Math.round(v * 200 + 55))})`));
     if (list.length > 5) p.text(`…и ещё видов: ${list.length - 5}`, W / 2, 314, 24, '#c9b8ff');
-    p.text(`В мешке: ${bagCount()} шт. = ${bolts(bagValue())}`, W / 2, 350, 28, '#8ff0c0');
+    p.text(`В мешке: ${bagCount()} из ${bagCap()} = ${bolts(bagValue())}`, W / 2, 350, 28, bagCount() >= bagCap() ? '#ff9a9a' : '#8ff0c0');
     p.btn('sell', 100, 376, W - 200, 76, 'СДАТЬ ВСЁ', sellAll, { fill: '#1f9d55', disabled: !list.length });
   }, [5.96, 1.12, 0], -Math.PI / 2);
 
@@ -1322,14 +1564,33 @@ function makePanels() {
   });
   P.admin.visible = false;
 
-  P.sandbox = new Panel('sandbox', 1.3, 1.05, 650, p => {
-    const W = p.cw;
-    p.base('НАДЕНЬ МОНСТРА');
-    MONSTERS.forEach((m, i) => p.btn('m' + i, 30 + (i % 2) * 300, 100 + Math.floor(i / 2) * 90, 290, 80, m.name, () => chooseSandbox(i),
-      { size: 30, active: myMon() === i }));
-    p.text('Или подойди к монстру на подставке', W / 2, 482, 22, '#c9b8ff');
-  }, [38.85, 0.75, 2.15], Math.atan2(1.15, 1.85));
-  for (const n of ['terminal', 'computer', 'seller', 'admin', 'sandbox']) P[n].clickable = true;
+  P.shop = new Panel('shop', 1.5, 1.2, 750, p => {
+    const sv = G.save, W = p.cw, bag = G.shop.tab === 'bag';
+    p.base('ЛАВКА ШАХТЁРА');
+    p.text('Болты: ' + fmt(sv.coins), W / 2, 110, 34, '#8ff0c0');
+    p.btn('tabbag', 40, 140, W / 2 - 55, 70, 'МЕШКИ', () => { G.shop.tab = 'bag'; }, { active: bag });
+    p.btn('tabpick', W / 2 + 15, 140, W / 2 - 55, 70, 'КИРКИ', () => { G.shop.tab = 'pick'; }, { active: !bag });
+    const have = bag ? sv.bagTier : sv.pickTier;
+    /* кнопка товара: есть, по карману или пока дорого */
+    const item = (id, i, y, h, label, price, kind) => {
+      const own = i <= have;
+      p.btn(id, 40, y, W - 80, h, `${label}  ·  ${own ? (i === have ? 'СЕЙЧАС' : 'есть') : fmt(price)}`, () => buyGear(kind, i),
+        { disabled: own, size: 30, fill: sv.coins >= price ? '#1f7f4d' : '#5a4a80', ring: i === have ? '#3dff8b' : null });
+    };
+    if (bag) {
+      p.text(`Сейчас: ${BAGS[have].name.toLowerCase()}, влезает ${bagCap()}`, W / 2, 250, 30, '#ffd36b');
+      BAGS.slice(1).forEach((b, k) => item('bag' + (k + 1), k + 1, 285 + k * 90, 80, b.name.toUpperCase(), b.price, 'bag'));
+    } else {
+      PICKS.forEach((pk, i) => {
+        const y = 232 + i * 82;
+        item('pick' + i, i, y, 72, `      ${pk.name.toUpperCase()}`, pk.price, 'pick');
+        p.rect(62, y + 17, 38, 38, 10, `rgb(${pk.c.map(v => Math.round(v * 255))})`, '#fff', 3);
+      });
+    }
+    const hits = Math.ceil(3 / myPick().dmg), gems = myPick().gems;
+    p.text(bag ? 'Полный мешок? Сдай руду в машину' : `Твоя кирка: жила за ${hits} ${plural(hits, 'удар', 'удара', 'ударов')}, ${gems} ${plural(gems, 'кристалл', 'кристалла', 'кристаллов')}`, W / 2, 577, 22, '#c9b8ff');
+  }, [SHOP.x, 1.02, SHOP.z], -Math.PI / 2);
+  for (const n of ['terminal', 'computer', 'seller', 'admin', 'shop']) P[n].clickable = true;
 
   P.hud = new Panel('hud', 0.6, 0.2, 600, p => {
     const lines = G.hudLines || [];
@@ -1353,14 +1614,32 @@ function makePanels() {
       lines.forEach(([t, size, col], i) => p.text(t, p.cw / 2, 12 + step * (i + 0.5), size, col));
     }, pos, yaw);
   };
+  P.records = new Panel('records', 1.9, 1.45, 760, p => {
+    const W = p.cw, rows = recordRows(), shown = rows.slice(0, RECORD_ROWS);
+    if (!shown.some(r => r.me)) shown[RECORD_ROWS - 1] = rows.find(r => r.me);
+    p.base('РЕКОРДЫ');
+    p.text('Кот', 230, 122, 30, '#c9b8ff'); p.text('Уровень', 470, 122, 30, '#c9b8ff'); p.text('Выбито', 650, 122, 30, '#c9b8ff');
+    shown.forEach((r, i) => {
+      const y = 178 + i * 58;
+      p.rect(30, y - 25, W - 60, 50, 14, r.me ? '#1f6f48' : 'rgba(255,255,255,0.07)');
+      p.text(String(r.place), 68, y + 2, 32, r.place === 1 ? '#ffd36b' : '#fff');
+      p.rect(108, y - 15, 30, 30, 8, `rgb(${(FUR_COLORS[r.c] || FUR_COLORS[0]).map(v => Math.round(v * 255))})`, '#fff', 3);
+      p.text(r.name, 158, y + 2, 32, '#fff', 'left', 220);
+      p.text(String(r.lv), 470, y + 2, 36, '#8ff0c0');
+      p.text(fmt(r.kl), 650, y + 2, 36, '#ff9a9a');
+    });
+    if (shown.length < 2) p.text('Зови друзей на сервер!', W / 2, 300, 34, '#ffd36b');
+    p.text('Ты и все, кто играл с тобой на сервере', W / 2, p.ch - 34, 24, '#c9b8ff');
+  }, [-3.7, 1.33, 5.96], Math.PI);
+
   sign('title', 2.4, 0.55, [['BLACK CAT MINES', 66, '#ffd36b']], [-2.3, 2.3, -5.97], 0);
   sign('portal', 1.3, 0.34, [['ПЕСОЧНИЦА', 56, '#d7a8ff']], [-5.96, 2.45, PORTAL.z], Math.PI / 2);
-  sign('sandtitle', 3.4, 0.9, [['ПЕСОЧНИЦА', 110, '#ffd36b'], ['стань любым монстром и выбивай всех', 46, '#fff']], [ARENA.x, 3.2, -8.96], 0);
+  sign('sandtitle', 3.4, 1.15, [['ПЕСОЧНИЦА', 84, '#ffd36b'], ['подойди к монстру на подставке', 46, '#8ff0c0'], ['грипом хватай котов и кидай', 46, '#d7a8ff'], ['и выбивай всех', 46, '#fff']], [ARENA.x, 3.2, -8.96], 0);
   sign('exit', 1.3, 0.34, [['В ЛОББИ', 60, '#d7a8ff']], [ARENA.x, 2.5, 8.9], Math.PI);
   sign('mirror', 1.4, 0.3, [['ЗЕРКАЛО', 50, '#c9b8ff']], [2.2, 2.75, -5.97], 0);
   sign('mine', 2.2, 0.55, [['ШАХТА ▼', 70, '#8ff0c0'], ['копай киркой · сдавай в машину', 32, '#fff']], [0, 3.45, 5.96], Math.PI);
-  sign('help', 1.9, 1.35, [['УПРАВЛЕНИЕ', 40, '#ffd36b'], ['Отталкивайся руками от пола', 30], ['Левый стик: ходить · правый: поворот', 28], ['Курок: способность · Грип: взять', 30], ['Щёлкни правым стиком: кирка', 30], ['X: админка · Y: вернуться в лобби', 30], ['A / B: оружие Полужести', 30], ['Фиолетовый портал: песочница', 30, '#d7a8ff']], [3.7, 1.33, 5.96], Math.PI);
-  sign('deep', 2.4, 0.5, [['Редкие кристаллы внизу', 46, '#ffd36b'], ['по ступенькам в стволе', 34, '#fff']], [0, 4, 10.03], 0);
+  sign('help', 1.9, 1.45, [['УПРАВЛЕНИЕ', 40, '#ffd36b'], ['Отталкивайся руками от пола', 30], ['Левый стик: ходить · правый: поворот', 28], ['Курок: способность · Грип: взять', 30], ['Щёлкни правым стиком: кирка', 30], ['X: админка · Y: вернуться в лобби', 30], ['A / B: Полужесть · A: крюк и Танк', 30], ['Монстра надевают у подставки', 30, '#8ff0c0'], ['Фиолетовый портал: песочница', 30, '#d7a8ff'], ['Там грипом можно хватать котов', 30, '#d7a8ff']], [3.7, 1.33, 5.96], Math.PI);
+  sign('deep', 2.4, 0.75, [['Редкие кристаллы внизу', 46, '#ffd36b'], ['по ступенькам в стволе', 34, '#fff'], ['Осторожно: там монстры!', 38, '#ff8a8a']], [0, 4, 10.03], 0);
 }
 
 function key(k) {
@@ -1397,6 +1676,473 @@ function followAdminPanel() {
   if (!L) return;
   P.pos = toWorld(L.p); P.s = G.admin.body;
   P.q = Q.mul(Q.y(G.rig.yaw + L.yaw), Q.x(-0.12));
+}
+
+/* Монстры нижней шахты. Бродят у своих углов, гонятся за тем, кто спустился, и выбивают.
+   Их бьют киркой (чем лучше кирка, тем быстрее) или оружием монстра. У каждого игрока они свои. */
+const DEEP_Y = -6, WIND = 0.8;
+const STAIRS = { x: 0, z: 19, r: 3.35 };
+/* mid: высота середины туловища, reach: с какого расстояния замахивается */
+const BEAST_KINDS = {
+  rock: { name: 'Камнеед', hp: 8, speed: 0.75, s: 1, r: 0.34, mid: 0.52, reach: 0.9, drop: 5, c: [0.4, 0.36, 0.5] },
+  spider: { name: 'Паук', hp: 3, speed: 1.15, s: 0.85, r: 0.27, mid: 0.25, reach: 0.72, drop: 3, c: [0.26, 0.1, 0.4] },
+  gloom: { name: 'Мрак', hp: 5, speed: 0.95, s: 0.9, r: 0.28, mid: 0.7, reach: 0.75, drop: 4, c: [0.2, 0.09, 0.34] }
+};
+const LAIRS = [['rock', -6, 13], ['spider', 6, 13.5], ['gloom', -6, 25.5], ['spider', 5.5, 25], ['rock', 0, 26.5]];
+
+function makeBeasts() {
+  G.beasts = LAIRS.map(([kind, x, z], i) => {
+    const k = BEAST_KINDS[kind];
+    const b = { id: 'beast' + i, beast: true, kind, lair: [x, z], r: k.r, s: k.s, low: kind === 'spider', yaw: Math.PI, phase: i * 1.7, deadUntil: 0, hitUntil: 0, flashUntil: 0, coolUntil: 0 };
+    resetBeast(b, b.lair);
+    return b;
+  });
+}
+function resetBeast(b, [x, z]) {
+  b.hp = BEAST_KINDS[b.kind].hp; b.pos = [x, DEEP_Y, z]; b.goal = null; b.state = 'roam';
+  b.wind = 0; b.down = false; b.fallenUntil = b.weakUntil = 0;
+  syncBeast(b);
+}
+/* head нужен для попаданий, name для надписи с сердечками */
+function syncBeast(b) {
+  const k = BEAST_KINDS[b.kind];
+  b.head = { p: [b.pos[0], DEEP_Y + k.mid + 0.36 * k.s, b.pos[2]], q: Q.y(b.yaw) };
+  b.name = `${k.name} · ❤ ${Math.ceil(Math.max(0, b.hp))}`;
+}
+/* после того как выбили игрока, все расходятся по своим углам */
+function calmBeasts() { for (const b of G.beasts) if (G.time > b.deadUntil) resetBeast(b, b.lair); }
+
+/* шаг к точке в обход лестницы посередине */
+function walkBeast(b, tx, tz, step) {
+  let dx = tx - b.pos[0], dz = tz - b.pos[2];
+  const d = Math.hypot(dx, dz);
+  if (d < 1e-3) return;
+  dx /= d; dz /= d; step = Math.min(step, d);
+  let x = b.pos[0] + dx * step, z = b.pos[2] + dz * step;
+  if (Math.hypot(x - STAIRS.x, z - STAIRS.z) < STAIRS.r) {
+    /* скользим по кругу в ту сторону, где ближе */
+    const px = b.pos[0] - STAIRS.x, pz = b.pos[2] - STAIRS.z, pr = Math.hypot(px, pz) || 1;
+    const side = px * dz - pz * dx >= 0 ? 1 : -1;
+    const ox = px - pz / pr * side * step, oz = pz + px / pr * side * step, len = Math.hypot(ox, oz) || 1;
+    const f = Math.max(STAIRS.r, len) / len;
+    x = STAIRS.x + ox * f; z = STAIRS.z + oz * f;
+  }
+  b.pos = [clamp(x, -8.4, 8.4), DEEP_Y, clamp(z, 10.6, 27.4)];
+}
+
+function updateBeast(b, dt) {
+  const k = BEAST_KINDS[b.kind], me = headWorld();
+  if (G.time < b.deadUntil) { b.down = true; return; }
+  if (b.down) {
+    /* возвращается в тот угол, что дальше от игрока */
+    const far = l => Math.hypot(l[1] - me[0], l[2] - me[2]);
+    const [, x, z] = LAIRS.reduce((best, l) => far(l) > far(best) ? l : best, LAIRS[0]);
+    resetBeast(b, [x, z]);
+  }
+  const dx = me[0] - b.pos[0], dz = me[2] - b.pos[2], dist = Math.hypot(dx, dz);
+  /* замечает только того, кто внизу и без защиты после возрождения */
+  const here = G.zone === 'main' && me[1] < -4.2 && me[2] > 10 && G.time >= G.status.safeUntil;
+  if (G.time >= b.fallenUntil) {
+    const slow = G.time < b.weakUntil ? 0.25 : 1;
+    if (b.state === 'wind') {
+      b.wind -= dt;
+      if (b.wind <= 0) {
+        b.state = 'chase'; b.coolUntil = G.time + 1.2;
+        if (here && dist < k.reach + 0.12) { hurtMe('ko', k.name); calmBeasts(); return; }
+      }
+    } else if (here && dist < (b.state === 'chase' ? 8 : 5.5)) {
+      if (b.state !== 'chase') { b.state = 'chase'; SFX.play('growl'); }
+      b.yaw = Math.atan2(-dx, -dz);
+      if (dist < k.reach && G.time > b.coolUntil) { b.state = 'wind'; b.wind = WIND; SFX.play('growl'); }
+      else if (dist > k.reach * 0.75) walkBeast(b, me[0], me[2], k.speed * slow * dt);
+    } else {
+      b.state = 'roam';
+      if (!b.goal || Math.hypot(b.goal[0] - b.pos[0], b.goal[1] - b.pos[2]) < 0.2)
+        b.goal = [clamp(b.lair[0] + (Math.random() - 0.5) * 4, -8.3, 8.3), clamp(b.lair[1] + (Math.random() - 0.5) * 4, 10.7, 27.3)];
+      b.yaw = Math.atan2(b.pos[0] - b.goal[0], b.pos[2] - b.goal[1]);
+      walkBeast(b, b.goal[0], b.goal[1], k.speed * 0.4 * slow * dt);
+    }
+    /* не слипаются друг с другом */
+    for (const o of G.beasts) {
+      if (o === b || G.time < o.deadUntil) continue;
+      const ox = b.pos[0] - o.pos[0], oz = b.pos[2] - o.pos[2], d = Math.hypot(ox, oz), min = b.r + o.r;
+      if (d < min && d > 1e-3) walkBeast(b, b.pos[0] + ox / d, b.pos[2] + oz / d, (min - d) / 2);
+    }
+  }
+  syncBeast(b);
+}
+
+/* удар по монстру: отлетает, сбивается с замаха, а без сердечек рассыпается */
+function hitBeast(b, dmg) {
+  const k = BEAST_KINDS[b.kind];
+  if (G.time < b.deadUntil || G.time < b.hitUntil) return;
+  b.hitUntil = G.time + 0.28; b.flashUntil = G.time + 0.14; b.hp -= dmg;
+  const me = headWorld(), dx = b.pos[0] - me[0], dz = b.pos[2] - me[2], d = Math.hypot(dx, dz) || 1;
+  walkBeast(b, b.pos[0] + dx / d, b.pos[2] + dz / d, 0.22);
+  if (b.state === 'wind') b.state = 'chase';
+  b.coolUntil = Math.max(b.coolUntil, G.time + 0.7);
+  SFX.play('hit'); syncBeast(b); spark(bodyOf(b), k.c, 8, 2);
+  if (b.hp > 0) return;
+  b.deadUntil = G.time + 30; b.down = true;
+  burst(bodyOf(b), k.c); SFX.play('poof'); SFX.play('crack');
+  /* из выбитого сыплются дорогие кристаллы, чем дороже, тем реже */
+  for (let i = 0; i < k.drop; i++)
+    spawnItem(7 + Math.floor(Math.random() ** 1.7 * 7), bodyOf(b), [(Math.random() - 0.5) * 2, 1.5 + Math.random() * 1.5, (Math.random() - 0.5) * 2]);
+  toast(k.name + ' выбит! Забирай кристаллы', 'beast');
+}
+/* оружие монстра и шокер действуют и на них */
+function affectBeast(b, effect, dmg) {
+  if (effect === 'ko') hitBeast(b, dmg);
+  else if (effect === 'fall') b.fallenUntil = G.time + 2;
+  else { b.fallenUntil = 0; b.weakUntil = G.time + 5; }
+}
+
+function drawBeast(b) {
+  const P = GFX.part, k = BEAST_KINDS[b.kind], T = G.time + b.phase;
+  const wind = b.state === 'wind' ? 1 - b.wind / WIND : 0, moving = wind || G.time < b.fallenUntil ? 0 : 1;
+  const flash = G.time < b.flashUntil, col = c => flash ? c.map(v => v * 0.4 + 0.6) : c;
+  let F = M4.frame(b.pos, Q.y(b.yaw), 1);
+  if (G.time < b.fallenUntil) F = M4.mul(M4.create(), F, M4.trs(M4.create(), [0, 0.2, 0], Q.z(1.3), 1, 1, 1));
+  const white = [0.96, 0.96, 1], red = [1, 0.12, 0.08];
+
+  if (b.kind === 'rock') {
+    /* Камнеед: глыба на ножках с кристаллами на спине и каменными кулаками */
+    const dark = col([0.26, 0.23, 0.34]), stone = col(k.c);
+    for (const s of [-1, 1]) P('cube', F, s * 0.17, 0.13 + Math.max(0, Math.sin(T * 5) * s) * 0.05 * moving, 0, 0.19, 0.26, 0.23, dark);
+    P('cube', F, 0, 0.5, 0.02, 0.58, 0.48, 0.42, stone, 0, Q.z(Math.sin(T * 5) * 0.04 * moving));
+    P('cube', F, 0.09, 0.54, -0.19, 0.2, 0.17, 0.06, dark, 0, Q.z(0.45));
+    P('cube', F, 0, 0.88, -0.07, 0.36, 0.28, 0.32, stone);
+    for (const s of [-1, 1]) P('cube', F, s * 0.085, 0.91, -0.236, 0.08, 0.05, 0.012, wind ? red : [1, 0.62, 0.1], 1, Q.z(s * 0.3));
+    P('cube', F, 0, 0.81, -0.232, 0.22, 0.06, 0.012, [0.03, 0.02, 0.05]);
+    for (let i = 0; i < 3; i++) P('gem', F, -0.065 + i * 0.065, 0.815, -0.24, 0.035, 0.065, 0.02, [0.75, 1, 1], 0.7);
+    for (const [x, y, s, c] of [[-0.17, 0.8, 0.32, [0.35, 0.85, 0.95]], [0.12, 0.88, 0.4, [0.62, 0.3, 0.95]], [0.02, 0.62, 0.28, [0.08, 0.85, 0.38]]])
+      P('gem', F, x, y, 0.22, s * 0.42, s, s * 0.42, c, 0.65, Q.mul(Q.x(0.5), Q.z(x * -2)));
+    for (const s of [-1, 1]) {
+      const sw = Math.sin(T * 5 + (s > 0 ? Math.PI : 0)) * 0.13 * moving;
+      const fist = [s * (0.47 - wind * 0.12), 0.3 + wind * 0.78, -0.08 + sw - wind * 0.22];
+      GFX.seg([s * 0.29, 0.66, 0], fist, 0.13, dark, 0, F);
+      P('cube', F, fist[0], fist[1], fist[2], 0.24, 0.26, 0.26, stone, 0, Q.y(s * 0.3));
+    }
+  } else if (b.kind === 'spider') {
+    /* Паук: кристальная спинка, четыре глаза, восемь ног */
+    const body = col(k.c), leg = col([0.15, 0.07, 0.23]), bob = Math.sin(T * 9) * 0.014 * moving, up = wind * 0.14;
+    P('ball', F, 0, 0.28 + bob, 0.15, 0.42, 0.32, 0.46, body);
+    for (const [x, z, s, c] of [[0, 0.16, 0.22, [1, 0.42, 0.22]], [-0.1, 0.27, 0.15, [0.98, 0.6, 0.85]], [0.1, 0.26, 0.15, [0.98, 0.6, 0.85]]])
+      P('gem', F, x, 0.45 + bob, z, s * 0.5, s, s * 0.5, c, 0.7, Q.z(-x * 3));
+    P('ball', F, 0, 0.22 + bob + up, -0.16, 0.24, 0.2, 0.22, body);
+    for (const [x, y, s] of [[-0.055, 0.25, 0.058], [0.055, 0.25, 0.058], [-0.1, 0.287, 0.032], [0.1, 0.287, 0.032]])
+      P('ball', F, x, y + bob + up, -0.262, s, s, s * 0.6, wind ? red : [0.55, 1, 0.3], 1);
+    for (const s of [-1, 1]) P('cone', F, s * 0.04, 0.135 + bob + up, -0.25, 0.032, 0.095, 0.032, white, 0.35, Q.x(Math.PI));
+    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) {
+      const sw = Math.sin(T * 11 + i * 2.1 + (s > 0 ? 1.5 : 0)) * 0.05 * moving, raise = i === 0 ? wind * 0.3 : 0;
+      const hip = [s * 0.1, 0.22 + bob, -0.1 + i * 0.085], knee = [s * 0.31, 0.39 + sw + raise, -0.26 + i * 0.17];
+      const foot = [s * 0.45, 0.015 + Math.max(0, sw) + raise * 1.2, -0.34 + i * 0.23 + sw];
+      GFX.seg(hip, knee, 0.04, leg, 0, F);
+      GFX.seg(knee, foot, 0.032, leg, 0, F);
+    }
+  } else {
+    /* Мрак: летающий сгусток тьмы с горящими глазами и когтями */
+    const dark = col(k.c), bob = Math.sin(T * 2.4) * 0.07;
+    P('ball', F, 0, 0.74 + bob, 0, 0.5, 0.52, 0.44, dark, 0.3);
+    P('cone', F, 0, 1.06 + bob, 0.03, 0.3, 0.28, 0.28, dark, 0.3, Q.x(0.25));
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5, sz = 0.3 - t * 0.22;
+      P('ball', F, Math.sin(T * 3 + i) * 0.08 * t, 0.5 + bob - t * 0.36, 0.05 + t * 0.14, sz, sz, sz, dark, 0.3 + t * 0.4);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = T * 1.6 + i * Math.PI / 2;
+      P('gem', F, Math.cos(a) * 0.4, 0.74 + bob + Math.sin(a * 2) * 0.16, Math.sin(a) * 0.34, 0.05, 0.085, 0.05, wind ? red : [0.72, 0.4, 1], 1, Q.y(a));
+    }
+    for (const s of [-1, 1]) P('ball', F, s * 0.1, 0.8 + bob, -0.205, 0.12, 0.07 + wind * 0.045, 0.05, wind ? red : [0.3, 1, 1], 1, Q.z(s * 0.32));
+    for (let i = 0; i < 5; i++) P('cone', F, -0.1 + i * 0.05, 0.645 + bob - wind * 0.03 * (i % 2), -0.205, 0.035, 0.055 + wind * 0.05, 0.02, white, 0.5, Q.x(Math.PI));
+    for (const s of [-1, 1]) {
+      const claw = [s * (0.37 - wind * 0.1), 0.55 + bob + wind * 0.38, -0.12 - wind * 0.2];
+      GFX.seg([s * 0.18, 0.7 + bob, 0], claw, 0.055, dark, 0, F);
+      P('ball', F, claw[0], claw[1], claw[2], 0.12, 0.1, 0.12, dark);
+      for (let i = -1; i <= 1; i++) P('cone', F, claw[0] + i * 0.036, claw[1] - 0.01, claw[2] - 0.09, 0.024, 0.1, 0.024, [0.6, 0.9, 1], 0.7, Q.x(-Math.PI / 2));
+    }
+  }
+  if (G.time < b.weakUntil) for (let i = 0; i < 3; i++) {
+    const a = G.time * 4 + i * 2.1;
+    P('gem', null, b.pos[0] + Math.cos(a) * 0.3, b.head.p[1] + 0.32, b.pos[2] + Math.sin(a) * 0.3, 0.06, 0.06, 0.06, [1, 0.9, 0.2], 1);
+  }
+}
+
+/* Особые умения: хватать котов в песочнице, надувать и лопать (Танк), крюк на цепи (Крюк) */
+const HOOK_RANGE = 6, HOOK_SPEED = 15, POP_TIME = 3, HOLD_MAX = 10;
+
+Object.assign(G, {
+  /* кого держу, кого надуваю, где мой крюк, кто держит или тащит меня */
+  grab: null, gripUsed: [false, false], pops: [], hook: { phase: 'idle', p: [0, 0, 0], d: [0, 0, -1], far: 0, range: HOOK_RANGE, t: null, cool: 0 },
+  heldBy: null, lastHolder: null, freeUntil: 0, pulled: null
+});
+
+const alive = t => t.bot || t.beast ? G.time > t.deadUntil : G.players.get(t.id) === t;
+/* коты, которых можно схватить: боты и друзья в песочнице */
+const cats = () => [...G.bots.filter(b => G.time > b.deadUntil), ...G.players.values()].filter(t => zoneAt(t.head.p) === 'sandbox');
+function countKill() {
+  if (G.zone !== 'sandbox') return;
+  G.kills++; G.save.kills++; persist(); dirty('records');
+}
+
+/* ---------- хватание ---------- */
+/* пойманный кот висит чуть дальше лапы, лицом к тому, кто держит, и болтает лапками */
+/* reach: насколько дальше лапы; с телефона дальше, чтобы кот не закрывал весь экран */
+const HOLD_REACH = { vr: 0.3, phone: 0.75 };
+function holdPose(hand, holder, s, reach = HOLD_REACH.vr) {
+  const f = Q.rot(hand.q, [0, 0, -1]);
+  let ahead = [f[0], 0, f[2]];
+  if (Math.hypot(ahead[0], ahead[2]) < 0.35) ahead = [hand.p[0] - holder[0], 0, hand.p[2] - holder[2]];
+  ahead = V.norm(ahead);
+  const p = [hand.p[0] + ahead[0] * reach, hand.p[1] + 0.15 * s, hand.p[2] + ahead[2] * reach];
+  const q = Q.y(Math.atan2(p[0] - holder[0], p[2] - holder[2]));
+  const wig = Math.sin(G.time * 9) * 0.07;
+  return { head: { p, q }, hands: [-1, 1].map(k => ({ p: V.add(p, Q.rot(q, [k * 0.21 * s, (-0.52 + k * wig) * s, -0.1 * s])), q })) };
+}
+/* в VR: кот у самой лапы */
+function catNear(h) {
+  const p = handWorld(h);
+  let best = null, near = 0.3 * Math.max(1, G.admin.body);
+  for (const t of cats()) {
+    const d = Math.min(V.dist(p, bodyOf(t)), V.dist(p, t.head.p)) - 0.1 * t.s;
+    if (d < near) { best = t; near = d; }
+  }
+  return best;
+}
+/* на телефоне: кот прямо перед тобой */
+function catAhead() {
+  const head = headWorld(), f = Q.rot(headQ(), [0, 0, -1]), fwd = V.norm([f[0], 0, f[2]]);
+  let best = null, near = 2 * Math.max(1, G.admin.body);
+  for (const t of cats()) {
+    const v = V.sub(bodyOf(t), head), flat = Math.hypot(v[0], v[2]);
+    if (flat < near && Math.abs(v[1]) < 1.2 && (flat < 0.3 || V.dot([v[0] / flat, 0, v[2] / flat], fwd) > 0.75)) { best = t; near = flat; }
+  }
+  return best;
+}
+function take(t, hand) {
+  G.grab = { t, hand, since: G.time, trail: [] };
+  if (t.bot) { t.held = true; t.hooked = false; t.air = null; t.stray = 0; t.fallenUntil = 0; }
+  else t.heldByMe = true;
+  SFX.play('meow'); toast('Поймал: ' + t.name, 'grab');
+}
+function release(throwIt) {
+  const g = G.grab;
+  if (!g) return;
+  G.grab = null;
+  /* в VR бросок как махнул лапой, на телефоне вперёд по взгляду */
+  let v = [0, 0, 0];
+  if (throwIt && isVR()) {
+    const a = g.trail[0], b = g.trail[g.trail.length - 1];
+    if (a && b.at > a.at) v = V.mul(V.sub(b.p, a.p), 1.4 / (b.at - a.at));
+  } else if (throwIt) v = V.add(V.mul(Q.rot(headQ(), [0, 0, -1]), 4.5), [0, 2, 0]);
+  const len = V.len(v);
+  if (len > 8) v = V.mul(v, 8 / len);
+  const t = g.t;
+  /* молот или топор не должны выбить того, кого только что бросил */
+  G.hitCool[t.id] = G.time + 0.8;
+  if (t.bot) { t.held = false; if (alive(t)) { t.air = v; t.airSince = G.time; } }
+  else { t.heldByMe = false; Net.send({ t: 'throw', to: t.id, v: v.map(x => Math.round(x * 100) / 100) }); }
+  if (len > 2) SFX.play('slash');
+}
+/* в VR: зажал грип и дотронулся (или наоборот), держишь, пока зажат. Одно нажатие берёт одного кота.
+   На телефоне первое нажатие берёт, второе бросает */
+function grabUpdate() {
+  for (const h of [0, 1]) if (!down(h, 'grip')) G.gripUsed[h] = false;
+  const can = G.zone === 'sandbox' && G.time >= G.status.fallenUntil && !G.heldBy;
+  if (G.grab && (!can || !alive(G.grab.t))) release(false);
+  if (!can) return;
+  if (G.grab) {
+    const h = G.grab.hand;
+    if (isVR() ? !down(h, 'grip') : pressed(h, 'grip')) release(true);
+  } else for (const h of [0, 1]) {
+    const ready = isVR() ? down(h, 'grip') && !G.gripUsed[h] : pressed(h, 'grip');
+    if (!ready || G.items.some(it => it.held === h && !it.gone)) continue;
+    const t = isVR() ? catNear(h) : catAhead();
+    if (t) { G.gripUsed[h] = true; take(t, h); break; }
+  }
+  const g = G.grab;
+  if (!g) return;
+  const t = g.t, pose = holdPose({ p: handWorld(g.hand), q: isVR() ? handQ(g.hand) : headQ() }, headWorld(), t.s, isVR() ? HOLD_REACH.vr : HOLD_REACH.phone);
+  t.head = pose.head; t.hands = pose.hands;
+  g.trail.push({ p: pose.head.p, at: G.time });
+  while (g.trail.length > 2 && G.time - g.trail[0].at > 0.12) g.trail.shift();
+  /* друг не дался: только что возродился или вырвался */
+  if (!t.bot && G.time - g.since > 1.5 && t.hb !== G.save.id) { release(false); toast('Вырвался!', 'grab'); }
+}
+
+/* брошенный бот летит, падает, чуть лежит и идёт обратно на свой маршрут */
+function flyBot(b, dt) {
+  b.air = [b.air[0], Math.max(-10, b.air[1] - 9.8 * dt), b.air[2]];
+  const r = World.resolve(V.add(bodyOf(b), V.mul(b.air, dt)), 0.2 * b.s);
+  let floor = false;
+  for (const n of r.normals) { const into = V.dot(b.air, n); if (into < 0) b.air = V.sub(b.air, V.mul(n, into * 1.3)); if (n[1] > 0.7) floor = true; }
+  if (floor) b.air = V.mul(b.air, 0.7);
+  b.head = { p: [r.p[0], r.p[1] + 0.36 * b.s, r.p[2]], q: b.head.q };
+  poseBot(b, 0);
+  if ((floor && V.len(b.air) < 0.9) || G.time - b.airSince > 5) land(b);
+}
+function land(b) {
+  const [x, y, z] = b.head.p, g = World.groundAt(x, z, y - 0.36 * b.s + 0.05);
+  b.air = null;
+  b.head.p = [x, (isFinite(g) ? g : 0) + EYE * b.s, z];
+  b.fallenUntil = G.time + 1.2; b.stray = G.time + 9;
+  const far = ([px, pz]) => Math.hypot(px - x, pz - z);
+  const near = b.path.reduce((best, p, i) => far(p) < far(b.path[best]) ? i : best, 0);
+  b.way = (near + b.path.length - 1) % b.path.length;
+  poseBot(b, 0);
+}
+/* пока бот не на маршруте, он не лезет сквозь ящики и спрыгивает с них */
+function strayStep(b, x, z, dt) {
+  const feet = b.head.p[1] - EYE * b.s;
+  const r = World.resolve([x, feet + 0.34 * b.s, z], 0.24 * b.s);
+  const g = World.groundAt(r.p[0], r.p[2], feet + 0.25);
+  return [r.p[0], approach(b.head.p[1], (isFinite(g) ? g : 0) + EYE * b.s, 2.5 * dt), r.p[2]];
+}
+
+/* ---------- Танк: надуть и лопнуть ---------- */
+function squeeze() {
+  const g = G.grab;
+  if (!g) {
+    toast(G.zone !== 'sandbox' ? 'Танк хватает котов только в песочнице' : isVR() ? 'Сначала схвати кота грипом' : 'Сначала схвати кота: кнопка ВЗЯТЬ', 'tank');
+    return;
+  }
+  if (G.pops.some(p => p.t === g.t)) return;
+  G.pops.push({ t: g.t, start: G.time, step: 0 });
+}
+function updatePops() {
+  for (const p of G.pops) {
+    if (!alive(p.t) || G.zone !== 'sandbox') { p.done = true; p.t.puff = 0; continue; }
+    const f = (G.time - p.start) / POP_TIME;
+    p.t.puff = Math.min(1, f);
+    if (f >= 1) { p.done = true; popCat(p.t); }
+    else if (f * 9 >= p.step) { p.step++; SFX.play('puff'); }
+  }
+  G.pops = G.pops.filter(p => !p.done);
+}
+/* лопается как воздушный шарик: кубики и конфетти */
+function popCat(t) {
+  t.puff = 0;
+  if (G.grab && G.grab.t === t) { G.grab = null; t.held = t.heldByMe = false; }
+  const c = bodyOf(t);
+  for (const col of [[1, 0.85, 0.2], [0.3, 0.9, 1], [1, 0.4, 0.75]]) spark(c, col, 16, 4);
+  SFX.play('pop'); countKill(); toast('Лопнул: ' + t.name, 'ko');
+  if (t.bot) affectBot(t, 'ko');
+  else Net.send({ t: 'hit', to: t.id, e: 'pop' });
+}
+const puffOf = c => c.puff || (!c.bot && [...G.players.values()].find(p => p.pi === c.id)?.pp) || 0;
+function puffMatrix(c, f) {
+  const m = bodyOf(c), shake = f > 0.6 ? Math.sin(G.time * 55) * 0.03 * f : 0;
+  return M4.mul(M4.create(), M4.trs(M4.create(), [m[0] + shake, m[1], m[2]], Q.id(), 1 + 1.1 * f, 1 + 0.7 * f, 1 + 1.1 * f), M4.trs(M4.create(), V.mul(m, -1), Q.id(), 1, 1, 1));
+}
+
+/* ---------- Крюк: летит недалеко, цепляет и тащит к тебе ---------- */
+function fireHook() {
+  const H = G.hook;
+  if (H.phase !== 'idle' || G.time < H.cool || G.pick) return;
+  const fwd = Q.rot(isVR() ? handQ(1) : headQ(), [0, 0, -1]);
+  const origin = V.add(handWorld(1), V.mul(fwd, 0.2 * G.admin.body));
+  const range = HOOK_RANGE * Math.max(1, G.admin.arm);
+  let dir = isVR() ? fwd : V.norm(V.sub(V.add(headWorld(), V.mul(fwd, 4)), origin));
+  /* помощь в прицеле: коты маленькие, а с телефона и подавно */
+  let best = null, cos = Math.cos(isVR() ? 0.2 : 0.3);
+  for (const t of targets()) {
+    const v = V.sub(bodyOf(t), origin), d = V.len(v);
+    if (d > range || d < 0.15) continue;
+    const c = V.dot(v, dir) / d;
+    if (c > cos) { best = t; cos = c; }
+  }
+  if (best) dir = V.norm(V.sub(bodyOf(best), origin));
+  Object.assign(H, { phase: 'out', p: origin, d: dir, far: 0, range, t: null });
+  SFX.play('hook');
+}
+function updateHook(dt) {
+  const H = G.hook;
+  if (H.phase === 'idle') return;
+  if (G.pick || MONSTERS[myMon()].w !== 'hook' || G.time < G.status.fallenUntil) { dropHook(); return; }
+  const s = G.admin.body;
+  if (H.phase === 'out') {
+    const step = HOOK_SPEED * dt, next = V.add(H.p, V.mul(H.d, step));
+    H.far += step;
+    const hit = targets().find(t => segDist(H.p, next, bodyOf(t)) < (t.r || 0.2 * t.s) + 0.16 * s || (!t.low && segDist(H.p, next, t.head.p) < 0.2 * t.s + 0.1 * s));
+    if (hit) snag(hit);
+    else if (World.hit(next, 0.03)) { H.phase = 'back'; SFX.play('clank'); }
+    else { H.p = next; if (H.far >= H.range) H.phase = 'back'; }
+    return;
+  }
+  const back = V.sub(handWorld(1), H.p), d = V.len(back), step = HOOK_SPEED * 0.7 * dt;
+  if (d <= Math.max(step, 0.45 * s)) { reel(); return; }
+  H.p = V.add(H.p, V.mul(back, step / d));
+  const t = H.t;
+  if (t && t.bot) { t.head = { p: [H.p[0], H.p[1] + 0.36 * t.s, H.p[2]], q: t.head.q }; poseBot(t, 1); }
+}
+function snag(t) {
+  const H = G.hook;
+  H.phase = 'back'; H.p = bodyOf(t); SFX.play('clank');
+  if (t.beast) {
+    /* монстра шахты крюк ранит и дёргает поближе */
+    hitBeast(t, 4);
+    if (G.time > t.deadUntil) {
+      const me = headWorld(), d = Math.hypot(me[0] - t.pos[0], me[2] - t.pos[2]);
+      walkBeast(t, me[0], me[2], clamp(d - 1.3, 0, 1.5)); syncBeast(t);
+    }
+    return;
+  }
+  H.t = t;
+  if (t.bot) { if (G.grab && G.grab.t === t) release(false); t.hooked = true; t.held = false; t.air = null; }
+  else Net.send({ t: 'pull', to: t.id, p: headWorld().map(v => Math.round(v * 100) / 100) });
+}
+/* крюк вернулся: кто на нём, тот выбит */
+function reel() {
+  const H = G.hook, t = H.t;
+  H.phase = 'idle'; H.t = null; H.cool = G.time + 0.5;
+  if (!t) return;
+  if (t.bot) t.hooked = false;
+  if (alive(t)) hitTarget(t, 'ko');
+}
+function dropHook() {
+  const H = G.hook, t = H.t;
+  H.phase = 'idle'; H.t = null;
+  if (t && t.bot) { t.hooked = false; t.air = [0, 0, 0]; t.airSince = G.time; }
+}
+
+/* ---------- когда держат или тащат тебя ---------- */
+function grabbedBy(p, hand) {
+  if (G.heldBy || G.zone !== 'sandbox' || G.time < G.status.safeUntil || G.time < G.freeUntil) return;
+  if (zoneAt(p.to.head.p) !== 'sandbox' || V.dist(p.to.hands[hand].p, headWorld()) > 3) return;
+  release(false);
+  G.heldBy = { id: p.id, hand, since: G.time };
+  G.lastHolder = { id: p.id, at: G.time };
+  toast(`${p.name} схватил тебя! Вырваться: ${isVR() ? 'грип' : 'прыжок'}`, 'held');
+  SFX.play('meow');
+}
+function carried(dt) {
+  const H = G.heldBy;
+  if (!H) return false;
+  const p = G.players.get(H.id);
+  const escape = (!isVR() && In.jump) || pressed(0, 'grip') || pressed(1, 'grip');
+  if (!p || G.zone !== 'sandbox' || G.time - H.since > HOLD_MAX || escape) {
+    G.heldBy = null; G.freeUntil = G.time + 4;
+    if (p) toast('Ты вырвался!', 'held');
+    return false;
+  }
+  const pose = holdPose(p.hands[H.hand], p.head.p, G.admin.body, p.ph ? HOLD_REACH.phone : HOLD_REACH.vr);
+  moveBody(V.mul(V.sub(pose.head.p, headWorld()), Math.min(1, dt * 12)));
+  G.vel = [0, 0, 0]; G.grounded = false; resetHands();
+  G.lastHolder.at = G.time;
+  return true;
+}
+function dragged(dt) {
+  if (!G.pulled) return false;
+  if (G.time > G.pulled.until) { G.pulled = null; return false; }
+  moveBody(V.mul(V.sub(G.pulled.to, headWorld()), Math.min(1, dt * 5)));
+  G.vel = [0, 0, 0]; G.grounded = false; resetHands();
+  return true;
+}
+/* при переходе в другое место всё отпускаем */
+function dropAll() {
+  release(false); dropHook();
+  for (const p of G.pops) p.t.puff = 0;
+  G.pops = []; G.heldBy = G.pulled = null;
 }
 
 /* Главный файл: управление (VR и экран), движение, добыча, бой, сеть, отрисовка */
@@ -1467,11 +2213,16 @@ function checkZone() {
   h = headWorld();
   const zone = zoneAt(h);
   if (zone !== G.zone) {
+    dropAll();
     G.zone = zone;
     G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0; G.biteT = 0; clearStun();
     G.pick = G.inMine = false; G.pedestal = -1; G.kills = 0;
-    SFX.play('portal'); dirty('sandbox');
-    if (zone === 'sandbox') toast('Все монстры открыты, выбирай!', 'zone'); else toast('Ты в лобби', 'lobby');
+    SFX.play('portal'); G.tapTarget = null;
+    if (zone === 'sandbox') {
+      toast('Подойди к монстру на подставке и стань им!', 'zone');
+      if (!isVR()) toast('Чтобы ударить: тапни по боту или жми КУРОК', 'how');
+      toast(isVR() ? 'Грипом хватай котов и кидай!' : 'Кнопка ВЗЯТЬ: схватить кота, ещё раз: бросить', 'grab');
+    } else toast('Ты в лобби', 'lobby');
   }
   const inMine = zone === 'main' && Math.abs(h[0]) < 10 && h[2] > (G.inMine ? 9.6 : 10.1);
   if (inMine !== G.inMine) {
@@ -1482,10 +2233,15 @@ function checkZone() {
     }
   }
   if (zone === 'sandbox') {
-    let near = -1;
-    for (let i = 0; i < MONSTERS.length; i++) { const p = pedestalAt(i); if (Math.hypot(h[0] - p[0], h[2] - p[2]) < 0.63 + BODY_R * G.admin.body && h[1] < 2.3) near = i; }
+    /* берём ближайшую подставку: они стоят тесно */
+    let near = -1, best = 0.63 + BODY_R * G.admin.body;
+    for (let i = 0; i < MONSTERS.length; i++) { const p = pedestalAt(i), d = Math.hypot(h[0] - p[0], h[2] - p[2]); if (d < best && h[1] < 2.3) { best = d; near = i; } }
     if (near >= 0 && near !== G.pedestal) chooseSandbox(near);
     G.pedestal = near;
+  } else {
+    const near = Math.hypot(h[0] - STAND[0], h[2] - STAND[2]) < 0.55 + BODY_R * G.admin.body && h[1] < 2.3;
+    if (near && !G.atStand) chooseMonster(G.term.look);
+    G.atStand = near;
   }
 }
 function turn(a) {
@@ -1511,6 +2267,7 @@ function handPush() {
   return count ? V.mul(sum, 1 / count) : null;
 }
 function locomote(dt) {
+  if (carried(dt) || dragged(dt)) return;
   const A = G.admin;
   const fallen = G.time < G.status.fallenUntil, weak = G.time < G.status.weakUntil;
   const run = weak ? 0.35 : A.run;
@@ -1588,13 +2345,39 @@ function handleTap(tap) {
   const best = rayPanels(o, d, 8);
   if (best) { if (best.btn) press(best.panel, best.btn); return; }
   Scr.punch = 0.25; Scr.tapTrigger = 0.2;
-  let node = null, near = 2.6;
+  const foe = rayTarget(o, d, 2.6);
+  G.tapTarget = foe; G.tapUntil = G.time + 0.3;
+  if (foe && G.pick) { if (foe.beast) hitBeast(foe, myPick().hit); else toast('Убери кирку (кнопка КИРКА), чтобы бить', 'stow'); return; }
+  let node = null, near = 9;
   for (const n of World.nodes) {
     if (n.hp <= 0) continue;
-    const v = V.sub(n.p, o), t = V.dot(v, d);
-    if (t > 0 && t < near && V.len(V.sub(v, V.mul(d, t))) < 0.32) { node = n; near = t; }
+    /* до жил под потолком с телефона не долезть, поэтому тап достаёт до них снизу */
+    const v = V.sub(n.p, o), t = V.dot(v, d), reach = n.p[1] > 3 ? 7 : 2.6;
+    if (t > 0 && t < Math.min(near, reach) && V.len(V.sub(v, V.mul(d, t))) < 0.32) { node = n; near = t; }
   }
-  if (node) { if (G.pick) damageNode(node, 1); else toast('Нужна кирка: кнопка КИРКА', 'needpick'); }
+  if (node) { if (G.pick) damageNode(node, myPick().dmg); else toast('Нужна кирка: кнопка КИРКА', 'needpick'); }
+}
+/* по кому тапнули на экране */
+function rayTarget(o, d, max) {
+  let best = null, near = max;
+  for (const t of targets()) {
+    const v = V.sub(bodyOf(t), o), k = V.dot(v, d);
+    if (k > 0 && k < near && V.len(V.sub(v, V.mul(d, k))) < (t.r || 0.3 * t.s) + 0.08) { best = t; near = k; }
+  }
+  return best;
+}
+/* кто прямо перед игроком: лапой с телефона не прицелиться */
+function aimTarget() {
+  const head = headWorld(), f = Q.rot(headQ(), [0, 0, -1]), fwd = V.norm([f[0], 0, f[2]]);
+  const tapped = G.time < G.tapUntil && G.tapTarget;
+  let best = null, near = 1.7 * Math.max(1, G.admin.body);
+  for (const t of targets()) {
+    if ((G.hitCool[t.id] || 0) > G.time) continue;
+    if (t === tapped) return t;
+    const v = V.sub(bodyOf(t), head), flat = Math.hypot(v[0], v[2]);
+    if (flat < near && Math.abs(v[1]) < 1.2 && (flat < 0.3 || V.dot([v[0] / flat, 0, v[2] / flat], fwd) > 0.75)) { best = t; near = flat; }
+  }
+  return best;
 }
 function interact() {
   const blocked = [false, false];
@@ -1629,45 +2412,53 @@ function interact() {
 function abilities(dt, blocked) {
   const w = G.pick ? 'pick' : MONSTERS[myMon()].w;
   const fallen = G.time < G.status.fallenUntil;
-  const trig = !fallen && [0, 1].some(h => down(h, 'trigger') && !blocked[h]);
-  const click = !fallen && [0, 1].some(h => pressed(h, 'trigger') && !blocked[h]);
+  const hold = [0, 1].map(h => !fallen && down(h, 'trigger') && !blocked[h]);
+  const tap = [0, 1].map(h => !fallen && pressed(h, 'trigger') && !blocked[h]);
+  const trig = hold[0] || hold[1], click = tap[0] || tap[1];
   G.ext = approach(G.ext, trig && !G.pick ? 1 : 0, dt * 7);
   if (w === 'hybrid' && !fallen) {
     if (pressed(1, 'a')) { G.hyA = !G.hyA; G.hyB = false; SFX.play('saw'); }
     if (pressed(1, 'b')) { G.hyB = !G.hyB; G.hyA = false; SFX.play('slash'); }
   }
-  G.extA = approach(G.extA, w === 'hybrid' && G.hyA ? 1 : 0, dt * 7);
-  G.extB = approach(G.extB, w === 'hybrid' && G.hyB ? 1 : 0, dt * 7);
+  /* копья рыцаря по одному: левый курок выдвигает левое, правый правое */
+  G.extA = approach(G.extA, (w === 'hybrid' && G.hyA) || (w === 'spear' && hold[0]) ? 1 : 0, dt * 7);
+  G.extB = approach(G.extB, (w === 'hybrid' && G.hyB) || (w === 'spear' && hold[1]) ? 1 : 0, dt * 7);
   if (click) {
     if (w === 'bite' && G.biteT <= 0) { G.biteT = 0.4; G.biteDone = false; SFX.play('chomp'); }
     if (w === 'spear' || w === 'saw' || w === 'stun') SFX.play('slash');
     if (w === null) SFX.play('grab');
   }
+  /* крюк и Танк: курок или кнопка A */
+  const special = !fallen && pressed(1, 'a');
+  if (w === 'hook' && (tap[1] || special)) fireHook();
+  if (w === 'grab' && (click || special)) squeeze();
   G.biteT = Math.max(0, G.biteT - dt);
   G.bite = G.biteT > 0 ? Math.sin((1 - G.biteT / 0.4) * Math.PI) : 0;
   G.loopT -= dt;
   if (G.loopT <= 0) {
     if ((w === 'saw' && G.ext > 0.6) || G.extA > 0.6) { SFX.play('saw'); G.loopT = 0.18; }
     else if (w === 'stun' && G.ext > 0.6) { SFX.play('zap'); G.loopT = 0.12; }
+    else if (w === 'drill' && G.ext > 0.6) { SFX.play('drill'); G.loopT = 0.16; }
   }
 }
 
 /* ---------- бой ---------- */
-const BURST = [null, [0.55, 0.6, 0.68], [0.26, 0.11, 0.36], [0.46, 0.45, 0.5], [0.46, 0.45, 0.5], [0.82, 0.08, 0.1], [0.46, 0.29, 0.17], [0.12, 0.12, 0.2]];
+const BURST = [null, [0.55, 0.6, 0.68], [0.26, 0.11, 0.36], [0.46, 0.45, 0.5], [0.46, 0.45, 0.5], [0.82, 0.08, 0.1], [0.46, 0.29, 0.17], [0.12, 0.12, 0.2], [0.2, 0.42, 0.52], [0.97, 0.52, 0.12], [0.9, 0.07, 0.05]];
 const burstColor = (mon, color) => BURST[mon] || FUR_COLORS[color];
 const bodyOf = t => [t.head.p[0], t.head.p[1] - 0.36 * t.s, t.head.p[2]];
-const targets = () => [...G.bots.filter(b => G.time > b.deadUntil), ...G.players.values()];
+const targets = () => [...G.bots.filter(b => G.time > b.deadUntil), ...G.players.values(), ...G.beasts.filter(b => G.time > b.deadUntil)];
 function segDist(a, b, p) {
   const ab = V.sub(b, a), t = clamp(V.dot(V.sub(p, a), ab) / (V.dot(ab, ab) || 1), 0, 1);
   return V.dist(p, V.add(a, V.mul(ab, t)));
 }
 function touches(sg, t) {
-  if (segDist(sg.a, sg.b, bodyOf(t)) < sg.r + 0.2 * t.s || segDist(sg.a, sg.b, t.head.p) < sg.r + 0.17 * t.s) return true;
+  if (segDist(sg.a, sg.b, bodyOf(t)) < sg.r + (t.r || 0.2 * t.s) || (!t.low && segDist(sg.a, sg.b, t.head.p) < sg.r + 0.17 * t.s)) return true;
   const low = [t.head.p[0], t.head.p[1] - 0.65 * t.s, t.head.p[2]];
   return G.time < t.fallenUntil && segDist(sg.a, sg.b, low) < sg.r + 0.3 * t.s;
 }
-function hitTarget(t, effect) {
-  if (effect === 'ko' && G.zone === 'sandbox') G.kills++;
+function hitTarget(t, effect, dmg = 4) {
+  if (t.beast) { affectBeast(t, effect, dmg); return; }
+  if (effect === 'ko') { countKill(); toast('Выбил: ' + t.name, 'ko'); }
   if (t.bot) affectBot(t, effect);
   else Net.send({ t: 'hit', to: t.id, e: effect });
 }
@@ -1675,22 +2466,34 @@ function clearStun() { Object.assign(G.stun, { id: null, t: 0, stage: 0, miss: 0
 function combat(dt) {
   if (G.time < G.status.fallenUntil || G.pick) { clearStun(); return; }
   const mon = myMon(), w = MONSTERS[mon].w, s = G.admin.body;
-  const segs = weaponSegments(mon, myHands(), s, G.ext, G.extA, G.extB);
+  /* в VR зажатый грип значит «хватаю»: молот и топор в это время не бьют */
+  const reaching = isVR() && G.zone === 'sandbox' && down(1, 'grip') && (w === 'hammer' || w === 'axe' || w === 'hybrid');
+  const segs = reaching ? [] : weaponSegments(mon, myHands(), s, G.ext, G.extA, G.extB);
   const head = headWorld(), fwd = Q.rot(headQ(), [0, 0, -1]);
+  /* на телефоне курок или тап бьёт того, кто перед тобой */
+  const trigger = down(0, 'trigger') || down(1, 'trigger');
+  const attack = !isVR() && trigger;
+  const aimed = attack ? aimTarget() : null;
+  if (aimed && !segs.length && w !== 'bite' && (w === null || w === 'hybrid')) {
+    toast(w === null ? 'Нет оружия: надень другого монстра' : 'Полужесть: нажми A или B', 'noweapon');
+  }
   let shocked = null;
   for (const t of targets()) {
     if ((G.hitCool[t.id] || 0) > G.time) continue;
+    /* кота в лапах случайно не выбить: только если нажал курок */
+    if (G.grab && G.grab.t === t && !trigger) continue;
+    const rest = t.beast ? 0.8 : 2.5;
     if (w === 'bite') {
       const d = V.sub(t.head.p, head);
-      if (G.biteT > 0 && !G.biteDone && V.len(d) < 0.8 * s && V.dot(V.norm(d), fwd) > 0.4) {
-        G.biteDone = true; G.hitCool[t.id] = G.time + 2.5; hitTarget(t, 'ko');
+      if (G.biteT > 0 && !G.biteDone && (t === aimed || (V.len(d) < 0.8 * s && V.dot(V.norm(d), fwd) > 0.4))) {
+        G.biteDone = true; G.hitCool[t.id] = G.time + rest; hitTarget(t, 'ko');
       }
       continue;
     }
-    const sg = segs.find(x => touches(x, t));
+    const sg = segs.find(x => touches(x, t)) || (t === aimed ? segs[0] : null);
     if (!sg) continue;
     if (sg.kind === 'stun') { if (!G.stun.id || G.stun.id === t.id) shocked = t; }
-    else { G.hitCool[t.id] = G.time + 2.5; SFX.play(sg.kind === 'hammer' ? 'boom' : 'slash'); hitTarget(t, 'ko'); }
+    else { G.hitCool[t.id] = G.time + rest; SFX.play(sg.kind === 'hammer' ? 'boom' : 'slash'); hitTarget(t, 'ko'); }
   }
   /* шокер: 2 с упал, 5 с ослаб, 10 с выбит */
   const S = G.stun;
@@ -1698,18 +2501,18 @@ function combat(dt) {
     S.id = shocked.id; S.t += dt; S.miss = 0;
     if (S.stage === 0 && S.t >= 2) { S.stage = 1; hitTarget(shocked, 'fall'); toast('Соперник упал на 2 секунды'); }
     else if (S.stage === 1 && S.t >= 5) { S.stage = 2; hitTarget(shocked, 'weak'); toast('Соперник ослаблен на 5 секунд'); }
-    else if (S.stage === 2 && S.t >= 10) { hitTarget(shocked, 'ko'); G.hitCool[shocked.id] = G.time + 3; clearStun(); }
+    else if (S.stage === 2 && S.t >= 10) { hitTarget(shocked, 'ko', 99); G.hitCool[shocked.id] = G.time + 3; clearStun(); }
   } else if (S.id && (S.miss += dt) > 0.4) clearStun();
 }
 function hurtMe(effect, by) {
   const S = G.status;
   if (G.time < S.safeUntil) return;
-  if (effect === 'ko') {
-    const h = headWorld(), p = [h[0], h[1] - 0.36 * G.admin.body, h[2]], mon = myMon();
+  if (effect === 'ko' || effect === 'pop') {
+    const h = headWorld(), p = [h[0], h[1] - 0.36 * G.admin.body, h[2]], mon = myMon(), pop = effect === 'pop';
     burst(p, burstColor(mon, G.save.color));
-    Net.send({ t: 'boom', p, m: mon, c: G.save.color });
-    respawn(); S.safeUntil = G.time + 3; S.fallenUntil = S.weakUntil = 0;
-    SFX.play('boom'); toast(by + (G.zone === 'sandbox' ? ' выбил тебя! Ты на старте' : ' выбил тебя! Ты снова в лобби'));
+    Net.send({ t: 'boom', p, m: mon, c: G.save.color, k: pop ? 1 : 0 });
+    dropAll(); respawn(); S.safeUntil = G.time + 3; S.fallenUntil = S.weakUntil = 0;
+    SFX.play(pop ? 'pop' : 'boom'); toast(by + (pop ? ' надул и лопнул тебя!' : G.zone === 'sandbox' ? ' выбил тебя! Ты на старте' : ' выбил тебя! Ты снова в лобби'));
   } else if (effect === 'fall') { S.fallenUntil = G.time + 2; SFX.play('zap'); toast('Шокер! Ты упал на 2 секунды'); }
   else if (effect === 'weak') { S.fallenUntil = 0; S.weakUntil = G.time + 5; SFX.play('zap'); toast('Ты ослаблен: 5 секунд не побегаешь'); }
 }
@@ -1750,15 +2553,21 @@ function updateBot(b, dt) {
     const me = headWorld(), far = p => Math.hypot(p[0] - me[0], p[1] - me[2]);
     b.down = false; b.way = b.path.reduce((best, p, i) => far(p) > far(b.path[best]) ? i : best, 0);
     b.head.p = [b.path[b.way][0], EYE, b.path[b.way][1]];
+    b.air = null; b.stray = 0;
   }
+  if (b.held || b.hooked) return;
+  if (b.air) { flyBot(b, dt); return; }
   let move = 0;
   if (G.time >= b.fallenUntil) {
     const [tx, tz] = b.path[(b.way + 1) % b.path.length];
     const dx = tx - b.head.p[0], dz = tz - b.head.p[2], d = Math.hypot(dx, dz);
     const speed = G.time < b.weakUntil ? 0.2 : 0.8;
-    if (d < 0.15) b.way = (b.way + 1) % b.path.length;
+    if (d < 0.15) { b.way = (b.way + 1) % b.path.length; b.stray = 0; }
     else {
-      b.head.p = [b.head.p[0] + dx / d * speed * dt, EYE, b.head.p[2] + dz / d * speed * dt];
+      const x = b.head.p[0] + dx / d * speed * dt, z = b.head.p[2] + dz / d * speed * dt;
+      b.head.p = b.stray ? strayStep(b, x, z, dt) : [x, EYE, z];
+      /* застрял после броска: просто возвращаем на маршрут */
+      if (b.stray && G.time > b.stray) { b.stray = 0; b.head.p = [tx, EYE, tz]; }
       b.head.q = Q.y(Math.atan2(-dx, -dz));
       move = speed > 0.5 ? 1 : 0.3;
     }
@@ -1766,7 +2575,7 @@ function updateBot(b, dt) {
   poseBot(b, move);
 }
 function affectBot(b, effect) {
-  if (effect === 'ko') { burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof'); b.deadUntil = G.time + b.again; b.fallenUntil = b.weakUntil = 0; }
+  if (effect === 'ko') { burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof'); b.deadUntil = G.time + b.again; b.fallenUntil = b.weakUntil = b.puff = b.stray = 0; b.held = b.hooked = false; b.air = null; }
   else if (effect === 'fall') b.fallenUntil = G.time + 2;
   else { b.fallenUntil = 0; b.weakUntil = G.time + 5; }
 }
@@ -1777,9 +2586,15 @@ function spawnItem(type, p, v) {
   if (G.items.length > 240) { const i = G.items.findIndex(it => it.held < 0); if (i >= 0) G.items.splice(i, 1); }
 }
 function collect(it) {
+  if (bagCount() >= bagCap()) {
+    /* не влезло: руда остаётся лежать */
+    if (it.held >= 0) { it.held = -1; it.rest = false; it.v = [0, 0, 0]; }
+    if (G.time > G.fullAt) { G.fullAt = G.time + 2.5; SFX.play('deny'); toast(`Мешок полон (${bagCap()})! Сдай руду в машину`, 'full'); }
+    return;
+  }
   it.gone = true;
   G.save.bag[it.type] = (G.save.bag[it.type] || 0) + 1;
-  toast(`+1 ${CRYSTALS[it.type].n} · в мешке ${bagCount()}`, 'bag');
+  toast(`+1 ${CRYSTALS[it.type].n} · в мешке ${bagCount()} из ${bagCap()}`, 'bag');
   SFX.play('grab'); persist(); dirty('seller');
 }
 /* ---------- машина: руда в болты ---------- */
@@ -1800,14 +2615,15 @@ function feed(it) {
   G.save.coins += v; it.gone = true;
   G.fed = G.time < G.fedUntil ? G.fed + v : v; G.fedUntil = G.time + 2;
   toast('+' + bolts(G.fed), 'fed'); machineRun(0.8, 3);
-  persist(); dirty('terminal', 'seller');
+  persist(); dirty('terminal', 'seller', 'shop');
 }
 function grabbing() {
+  grabUpdate();
   const reach = isVR() ? 0.28 * Math.max(1, G.admin.body) : 1.4;
   for (const h of [0, 1]) {
     /* отпустил над машиной — сдал, в другом месте — в мешок */
     if (!down(h, 'grip')) { for (const it of G.items) if (it.held === h && !it.gone) { if (overMachine(it.p)) feed(it); else collect(it); } continue; }
-    if (G.time < G.status.fallenUntil) continue;
+    if (G.time < G.status.fallenUntil || (G.grab && G.grab.hand === h)) continue;
     const p = handWorld(h);
     for (const it of G.items) {
       if (it.gone || it.held >= 0 || V.dist(it.p, p) > reach) continue;
@@ -1843,7 +2659,7 @@ function damageNode(n, dmg) {
   SFX.play('hit'); spark(n.p, CRYSTALS[n.type].c, 6, 1.6);
   if (n.hp > 0) return;
   n.back = G.time + 20; SFX.play('crack'); spark(n.p, CRYSTALS[n.type].c, 14, 2.6);
-  for (let i = 0; i < 3; i++) spawnItem(n.type, V.add(n.p, V.mul(n.n, 0.08)), V.add(V.mul(n.n, 0.7 + Math.random() * 0.7), [Math.random() - 0.5, 1 + Math.random(), Math.random() - 0.5]));
+  for (let i = 0; i < myPick().gems; i++) spawnItem(n.type, V.add(n.p, V.mul(n.n, 0.08)), V.add(V.mul(n.n, 0.7 + Math.random() * 0.7), [Math.random() - 0.5, 1 + Math.random(), Math.random() - 0.5]));
 }
 /* руду берёт только кирка, и только с замаха */
 function mining(dt) {
@@ -1857,7 +2673,8 @@ function mining(dt) {
   if (G.pick) {
     if (speed[1] < 0.6) return;
     const sg = pickSegment(myHands()[1], s);
-    for (const n of World.nodes) if (n.hp > 0 && segDist(sg.a, sg.b, n.p) < 0.18 * k) damageNode(n, 1);
+    for (const n of World.nodes) if (n.hp > 0 && segDist(sg.a, sg.b, n.p) < 0.18 * k) damageNode(n, myPick().dmg);
+    for (const b of G.beasts) if (G.time > b.deadUntil && touches({ a: sg.a, b: sg.b, r: 0.08 * k }, b)) hitBeast(b, myPick().hit);
   } else for (const h of [0, 1]) {
     if (speed[h] < 0.6) continue;
     const p = handWorld(h);
@@ -1926,13 +2743,32 @@ async function onNet(m) {
       G.players.set(id, p); toast(p.name + ' зашёл на сервер'); SFX.play('join'); dirty('computer', 'admin');
     }
     p.to = { head, hands: [l, r] };
-    p.mon = int(m.m, 7); p.color = int(m.c, 7); p.s = clamp(+m.s || 1, 0.4, 2.2);
-    p.ext = unit(m.e); p.extA = unit(m.ea); p.extB = unit(m.eb); p.bite = unit(m.b); p.pick = !!m.k;
+    p.mon = int(m.m, MONSTERS.length - 1); p.color = int(m.c, 7); p.s = clamp(+m.s || 1, 0.4, 2.2);
+    p.lv = int(m.lv, MAXLV); p.kl = int(m.kl, 1e6); noteRecord(id, p.lv, p.kl, p.color);
+    /* кого держит, кто держит его, кого надувает и где его крюк */
+    const str = v => typeof v === 'string' ? v.slice(0, 16) : '';
+    p.g = str(m.g); p.gh = int(m.gh, 1); p.hb = str(m.hb); p.pi = str(m.pi); p.pp = unit(m.pp); p.ph = !!m.ph;
+    p.hook = nums(m.hk, 3) ? m.hk.map(v => clamp(v, -60, 60)) : null;
+    if (p.g === G.save.id) { grabbedBy(p, p.gh); if (G.heldBy && G.heldBy.id === id) G.heldBy.hand = p.gh; }
+    else if (G.heldBy && G.heldBy.id === id) G.heldBy = null;
+    p.ext = unit(m.e); p.extA = unit(m.ea); p.extB = unit(m.eb); p.bite = unit(m.b); p.pick = !!m.k; p.tier = int((m.k | 0) - 1, PICKS.length - 1);
     p.fallenUntil = m.f ? G.time + 0.4 : 0; p.weakUntil = m.w ? G.time + 0.4 : 0;
     p.seen = G.time;
   } else if (m.t === 'bye') removePlayer(id);
-  else if (m.t === 'hit') { if (m.to === G.save.id && G.players.has(id) && ['ko', 'fall', 'weak'].includes(m.e)) hurtMe(m.e, nameOf(id)); }
-  else if (m.t === 'boom') { if (G.players.has(id) && nums(m.p, 3)) burst(m.p, burstColor(int(m.m, 7), int(m.c, 7))); }
+  else if (m.t === 'hit') {
+    if (m.to !== G.save.id || !G.players.has(id)) return;
+    /* лопнуть может только тот, кто только что держал */
+    if (m.e === 'pop') { const h = G.lastHolder; if (h && h.id === id && G.time - h.at < 5) hurtMe('pop', nameOf(id)); }
+    else if (['ko', 'fall', 'weak'].includes(m.e)) hurtMe(m.e, nameOf(id));
+  } else if (m.t === 'throw') {
+    const h = G.lastHolder;
+    if (m.to === G.save.id && h && h.id === id && G.time - h.at < 1.5 && nums(m.v, 3)) { G.heldBy = null; G.freeUntil = G.time + 1; G.vel = m.v.map(v => clamp(v, -8, 8)); }
+  } else if (m.t === 'pull') {
+    /* крюк друга тащит меня к нему */
+    const p = G.players.get(id);
+    if (m.to === G.save.id && p && nums(m.p, 3) && G.time >= G.status.safeUntil && V.dist(m.p, p.head.p) < 2 && V.dist(p.head.p, headWorld()) < 14) G.pulled = { to: m.p, until: G.time + 0.45 };
+  }
+  else if (m.t === 'boom') { if (G.players.has(id) && nums(m.p, 3)) { burst(m.p, burstColor(int(m.m, MONSTERS.length - 1), int(m.c, 7))); if (m.k) SFX.play('pop'); } }
   else if (m.t === 'drop') {
     const p = G.players.get(id);
     if (p && p.admin && nums(m.p, 3) && nums(m.v, 3)) spawnItem(int(m.k, CRYSTALS.length - 1), m.p, m.v.map(v => clamp(v, -6, 6)));
@@ -1953,9 +2789,13 @@ function netSend() {
   G.lastNet = G.time;
   /* создатель заранее представляется всем подписью, чтобы его команды принимались */
   if (isAdmin() && G.time > G.admAt) { G.admAt = G.time + 4; signed('adm', Net.id); }
+  const held = G.grab && !G.grab.t.bot ? G.grab : null, pop = G.pops.find(p => !p.t.bot);
   Net.send({
     t: 's', h: pack(headWorld(), headQ()), l: pack(handWorld(0), handQ(0)), r: pack(handWorld(1), handQ(1)),
-    m: myMon(), k: G.pick ? 1 : 0, c: G.save.color, s: G.admin.body, e: +G.ext.toFixed(2), ea: +G.extA.toFixed(2), eb: +G.extB.toFixed(2), b: +G.bite.toFixed(2),
+    lv: G.save.lv, kl: G.save.kills, g: held ? held.t.id : undefined, gh: held ? held.hand : undefined, hb: G.heldBy ? G.heldBy.id : undefined, ph: isVR() ? undefined : 1,
+    pi: pop ? pop.t.id : undefined, pp: pop ? Math.round((pop.t.puff || 0) * 100) / 100 : undefined,
+    hk: G.hook.phase !== 'idle' ? G.hook.p.map(v => Math.round(v * 100) / 100) : undefined,
+    m: myMon(), k: G.pick ? 1 + G.save.pickTier : 0, c: G.save.color, s: G.admin.body, e: +G.ext.toFixed(2), ea: +G.extA.toFixed(2), eb: +G.extB.toFixed(2), b: +G.bite.toFixed(2),
     f: G.time < G.status.fallenUntil ? 1 : 0, w: G.time < G.status.weakUntil ? 1 : 0
   });
 }
@@ -1963,7 +2803,8 @@ function updateRemote(dt) {
   const k = Math.min(1, dt * 14);
   const mix = (a, b) => ({ p: V.dist(a.p, b.p) > 2 ? b.p : V.lerp(a.p, b.p, k), q: Q.nlerp(a.q, b.q, k) });
   for (const p of G.players.values()) {
-    p.head = mix(p.head, p.to.head); p.hands = [mix(p.hands[0], p.to.hands[0]), mix(p.hands[1], p.to.hands[1])];
+    /* пойманного рисуем у своей лапы, а не там, где он о себе сообщает */
+    if (!p.heldByMe) { p.head = mix(p.head, p.to.head); p.hands = [mix(p.hands[0], p.to.hands[0]), mix(p.hands[1], p.to.hands[1])]; }
     if (G.time - p.seen > 6) removePlayer(p.id);
   }
 }
@@ -1976,12 +2817,17 @@ function netInit() {
 /* ---------- надписи ---------- */
 function updateHud() {
   G.toasts = G.toasts.filter(t => t.until > G.time);
-  const lines = [`Ур. ${G.save.lv}  ·  Болты ${fmt(G.save.coins)}  ·  Мешок ${bagCount()}`];
+  const lines = [`Ур. ${G.save.lv}  ·  Болты ${fmt(G.save.coins)}  ·  Мешок ${bagCount()}/${bagCap()}`];
   if (G.zone === 'sandbox') lines.push(`${MONSTERS[myMon()].name}  ·  выбито: ${G.kills}`);
+  if (G.pops.length) lines.push(`Надуваю… ${Math.max(1, Math.ceil(POP_TIME - (G.time - G.pops[0].start)))}`);
+  if (G.heldBy) lines.push([...G.players.values()].some(p => p.pi === G.save.id) ? 'Тебя надувают!' : `Тебя держат! ${isVR() ? 'Грип' : 'Прыжок'}: вырваться`);
+  else if (G.grab && !G.pops.length) lines.push('В лапах: ' + G.grab.t.name + (MONSTERS[myMon()].w === 'grab' ? ' · курок или A: надуть' : ''));
   if (G.stun.id) lines.push(`Шокер: ${Math.floor(G.stun.t)} из 10 секунд`);
   if (G.time < G.status.fallenUntil) lines.push('Ты лежишь…');
   else if (G.time < G.status.weakUntil) lines.push('Слабость: бегать нельзя');
-  lines.push(...G.toasts.map(t => t.text));
+  /* на экране пять строк: из подсказок берём самые свежие */
+  const room = Math.max(1, 5 - lines.length);
+  lines.push(...G.toasts.slice(-room).map(t => t.text));
   const key = lines.join('|');
   if (key !== G.hudKey) { G.hudKey = key; G.hudLines = lines.slice(0, 5); G.panels.hud.dirty = true; }
 }
@@ -2014,7 +2860,8 @@ function fallMatrix(c) {
   return M4.mul(M4.create(), M4.trs(M4.create(), pivot, roll, 1, 1, 1), M4.trs(M4.create(), V.mul(pivot, -1), Q.id(), 1, 1, 1));
 }
 function drawOther(c) {
-  drawCat({ pick: c.pick, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, time: G.time + (c.way || 0), prefix: G.time < c.fallenUntil ? fallMatrix(c) : null });
+  const puff = puffOf(c);
+  drawCat({ pick: c.pick, tier: c.tier, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, hook: c.hook, time: G.time + (c.way || 0), prefix: puff ? puffMatrix(c, puff) : G.time < c.fallenUntil ? fallMatrix(c) : null });
   if (G.time < c.weakUntil) for (let i = 0; i < 3; i++) {
     const a = G.time * 4 + i * 2.1;
     GFX.part('gem', null, c.head.p[0] + Math.cos(a) * 0.22, c.head.p[1] + 0.25, c.head.p[2] + Math.sin(a) * 0.22, 0.06, 0.06, 0.06, [1, 0.9, 0.2], 1);
@@ -2022,18 +2869,25 @@ function drawOther(c) {
 }
 /* монстр на постаменте в лобби */
 function drawPreview() {
-  const i = G.term.view === 'look' ? G.term.look : G.save.mon;
+  const i = G.term.look;
   const yq = Q.y(-2.38 + Math.sin(G.time * 0.6) * 0.5);
   const head = [-4.3, 1.05, -5.1];
-  const hands = [-1, 1].map(k => ({ p: V.add(head, Q.rot(yq, [k * 0.25, -0.4, -0.18])), q: yq }));
+  const hands = showHands(i, head, yq);
   const wave = clamp(Math.sin(G.time * 1.6) * 2 + 0.6, 0, 1), other = clamp(-Math.sin(G.time * 1.6) * 2 + 0.6, 0, 1);
   drawCat({ mon: i, color: FUR_COLORS[G.save.color], s: 1, head: { p: head, q: yq }, hands, ext: wave, extA: wave, extB: other, bite: wave, time: G.time });
 }
-/* восемь монстров на подставках в песочнице */
+/* надпись над подставкой в лобби */
+const STAND_TAG = { name: '', head: { p: [STAND[0], 1.05, STAND[2]] }, s: 1, fallenUntil: 0, weakUntil: 0 };
+function standTag() {
+  const i = G.term.look, m = MONSTERS[i];
+  STAND_TAG.name = m.name + (G.save.lv < m.lv ? ` · с ${m.lv} ур.` : G.save.mon === i ? ' · это ты' : ' · подойди');
+  return STAND_TAG;
+}
+/* все монстры на подставках в песочнице */
 function drawPedestals() {
   for (let i = 0; i < MONSTERS.length; i++) {
     const [x, y, z] = pedestalAt(i), head = [x, y + 0.72, z], yq = Q.y(Math.PI + Math.sin(G.time * 0.6 + i) * 0.35);
-    const hands = [-1, 1].map(k => ({ p: V.add(head, Q.rot(yq, [k * 0.25, -0.4, -0.18])), q: yq }));
+    const hands = showHands(i, head, yq);
     const wave = clamp(Math.sin(G.time * 1.6 + i) * 2 + 0.6, 0, 1), other = clamp(-Math.sin(G.time * 1.6 + i) * 2 + 0.6, 0, 1);
     drawCat({ mon: i, color: FUR_COLORS[G.save.color], s: 1, head: { p: head, q: yq }, hands, ext: wave, extA: wave, extB: other, bite: wave, time: G.time + i });
   }
@@ -2065,6 +2919,7 @@ function drawWorld() {
       for (const s of n.shards) P('gem', null, s.p[0], s.p[1], s.p[2], s.s * 0.8 * k, s.s * 1.9 * k, s.s * 0.8 * k, c, 0.5, s.q);
     }
     drawPreview();
+    for (const b of G.beasts) if (G.time > b.deadUntil) drawBeast(b);
     drawGear(5.215, 0.21, -0.36, 0.14, G.gear); drawGear(5.215, 0.19, -0.11, 0.1, -G.gear * 1.4 + 0.4); drawGear(5.215, 0.22, 0.3, 0.13, G.gear);
     drawSwirl(PORTAL.x + 0.07, 1.05, PORTAL.z, 'z');
   } else {
@@ -2080,22 +2935,23 @@ function drawWorld() {
   }
   for (const b of G.bots) if (G.time > b.deadUntil && here(b)) drawOther(b);
   for (const p of G.players.values()) if (here(p)) drawOther(p);
-  const me = { pick: G.pick, mon: myMon(), color: FUR_COLORS[G.save.color], s: G.admin.body, head: { p: headWorld(), q: headQ() }, hands: myHands(), ext: G.ext, extA: G.extA, extB: G.extB, bite: G.bite, time: G.time };
+  const me = { pick: G.pick, tier: G.save.pickTier, mon: myMon(), color: FUR_COLORS[G.save.color], s: G.admin.body, head: { p: headWorld(), q: headQ() }, hands: myHands(), ext: G.ext, extA: G.extA, extB: G.extB, bite: G.bite, time: G.time, hook: G.hook.phase !== 'idle' ? G.hook.p : null };
   if (G.mode !== 'menu') drawCat(Object.assign({ first: true }, me));
   if (zone === 'main' && Math.abs(me.head.p[0]) < 7 && me.head.p[2] < 7) drawCat(Object.assign({ prefix: MIRROR }, me));
 }
 function buildFrame() {
   GFX.beginFrame(); drawWorld(); GFX.upload();
   const zone = viewZone();
-  G.labels = [...G.bots.filter(b => G.time > b.deadUntil), ...G.players.values()].filter(c => zoneAt(c.head.p) === zone).map(label);
+  G.labels = targets().filter(c => zoneAt(c.head.p) === zone).map(label);
   if (zone === 'sandbox') G.labels.push(...G.plates.map(label));
+  else G.labels.push(label(standTag()));
   placeHud();
   for (const p of Object.values(G.panels)) if (p.visible && p.dirty) p.redraw();
 }
 function renderView(vp, eye) {
   GFX.drawScene(vp, eye, [eye[0], eye[1] + 0.35, eye[2]]);
   const P = G.panels;
-  const near = viewZone() === 'main' ? ['title', 'mirror', 'mine', 'help', 'deep', 'portal', 'terminal', 'computer', 'seller'] : ['sandtitle', 'exit', 'sandbox'];
+  const near = viewZone() === 'main' ? ['title', 'mirror', 'mine', 'help', 'deep', 'portal', 'terminal', 'computer', 'seller', 'shop', 'records'] : ['sandtitle', 'exit'];
   for (const n of near) GFX.drawPanel(vp, P[n].model(), P[n].tex, false);
   for (const l of G.labels) GFX.drawPanel(vp, l.model(), l.tex, false);
   if (G.mode === 'menu') return;
@@ -2125,8 +2981,11 @@ function update(dt) {
   rain(dt);
   updateItems(dt);
   for (const b of G.bots) updateBot(b, dt);
+  for (const b of G.beasts) updateBeast(b, dt);
   combat(dt);
   updateRemote(dt);
+  updatePops();
+  updateHook(dt);
   updateSparks(dt);
   G.gear += dt * (G.time < G.machineUntil ? 7 : 0.6);
   netSend();
@@ -2149,7 +3008,7 @@ function readScreen(dt) {
   const on = n => !!(Scr.keys[n] || Scr.hold[n]);
   In.move = [clamp((on('KeyD') ? 1 : 0) - (on('KeyA') ? 1 : 0) + Scr.joy[0], -1, 1), clamp((on('KeyS') ? 1 : 0) - (on('KeyW') ? 1 : 0) + Scr.joy[1], -1, 1)];
   In.turn = 0; In.lift = (on('Space') ? 1 : 0) - (on('KeyC') ? 1 : 0); In.jump = on('Space');
-  In.btn = [{ a: on('KeyX'), b: on('KeyY') }, { trigger: on('KeyF') || Scr.tapTrigger > 0, grip: on('KeyE'), a: on('Digit1'), b: on('Digit2'), stick: on('KeyQ') }];
+  In.btn = [{ a: on('KeyX'), b: on('KeyY'), trigger: on('KeyR') }, { trigger: on('KeyF') || Scr.tapTrigger > 0, grip: on('KeyE'), a: on('Digit1'), b: on('Digit2'), stick: on('KeyQ') }];
 }
 
 /* ---------- VR ---------- */
@@ -2234,7 +3093,7 @@ function screenLoop(t) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const aspect = w / h;
   G.vfov = (aspect < 1 ? 92 : 68) * Math.PI / 180; G.hfov = 2 * Math.atan(Math.tan(G.vfov / 2) * aspect);
-  if (G.mode === 'screen') { readScreen(dt); update(dt); }
+  if (G.mode === 'screen') { readScreen(dt); update(dt); $('lbtn').hidden = G.pick || MONSTERS[myMon()].w !== 'spear'; }
   else { G.time += dt; for (const b of G.bots) updateBot(b, dt); }
   buildFrame();
   const gl = GFX.gl;
@@ -2297,7 +3156,7 @@ function bindInput() {
 function boot() {
   try { GFX.init(canvas); }
   catch (e) { $('msg').textContent = 'Этот браузер не тянет 3D: ' + e.message; return; }
-  buildWorld(); makePanels(); makeBots(); netInit(); bindInput();
+  buildWorld(); makePanels(); makeBots(); makeBeasts(); netInit(); bindInput();
   if (G.save.adminKey && Admin.available()) Admin.use(G.save.adminKey).catch(() => {});
   toLobby();
   $('screen').addEventListener('click', startScreen);
