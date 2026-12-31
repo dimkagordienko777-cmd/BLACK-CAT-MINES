@@ -42,7 +42,7 @@
   <button data-k="Space" style="right:14px; bottom:calc(112px + env(safe-area-inset-bottom))">ПРЫЖОК</button>
   <button data-k="Digit1" style="right:108px; bottom:calc(82px + env(safe-area-inset-bottom))">A</button>
   <button data-k="Digit2" style="right:178px; bottom:calc(82px + env(safe-area-inset-bottom))">B</button>
-  <button data-k="KeyQ" style="right:108px; bottom:calc(144px + env(safe-area-inset-bottom))">КИРКА</button>
+  <button data-k="KeyQ" id="pickbtn" style="right:108px; bottom:calc(144px + env(safe-area-inset-bottom))">КИРКА</button>
   <button data-k="KeyR" id="lbtn" hidden style="right:178px; bottom:calc(144px + env(safe-area-inset-bottom))">ЛЕВОЕ<br>КОПЬЁ</button>
   <button data-k="KeyX" style="right:14px; bottom:calc(176px + env(safe-area-inset-bottom))">X</button>
   <button data-k="KeyY" style="right:14px; bottom:calc(240px + env(safe-area-inset-bottom))">ЛОББИ</button>
@@ -125,8 +125,11 @@ const Store = {
 /* Маленький движок на WebGL2: статичный мир одним куском + инстансы для всего подвижного */
 const GFX = (() => {
   let gl, lit, tex, U = {}, quadVAO, staticVAO, staticCount = 0;
-  const batches = {};
-  const CAP = { cube: 3000, ball: 1800, cyl: 1000, cone: 800, gem: 900 };
+  const batches = {}, xray = {};
+  const CAP = { cube: 4600, ball: 3400, cyl: 2000, cone: 2200, gem: 1600 };
+  const NIGHT = { fog: [0.035, 0.025, 0.07], near: 12, far: 42, amb: [0, 0, 0] };
+  /* в какой слой пишем и каким цветом красим (взгляд оленя) */
+  let cur = batches, tintCol = null;
   const sb = [];
 
   const LIT_VS = `#version 300 es
@@ -139,14 +142,14 @@ void main(){ mat4 M=mat4(m0,m1,m2,m3); vec4 w=M*vec4(aPos,1.0); vP=w.xyz; mat3 N
   vN=N*(aNor/max(s2,vec3(1e-8))); vC=aCol; gl_Position=uVP*w; }`;
   const LIT_FS = `#version 300 es
 precision mediump float;
-in vec3 vN; in vec3 vP; in vec4 vC; uniform vec3 uEye; uniform vec3 uLamp; out vec4 o;
+in vec3 vN; in vec3 vP; in vec4 vC; uniform vec3 uEye; uniform vec3 uLamp; uniform vec3 uFog; uniform vec2 uRange; uniform vec3 uAmb; out vec4 o;
 void main(){ vec3 n=normalize(vN);
   float hemi=0.5+0.5*n.y; float sun=max(dot(n,normalize(vec3(0.35,0.8,0.45))),0.0);
   vec3 L=uLamp-vP; float d=length(L); float lamp=max(dot(n,L/max(d,0.001)),0.0)/(1.0+0.09*d*d);
-  vec3 c=vC.rgb*(vec3(0.24,0.22,0.32)+0.30*hemi+0.30*sun+vec3(0.55,0.48,0.36)*lamp);
+  vec3 c=vC.rgb*(vec3(0.24,0.22,0.32)+uAmb+0.30*hemi+0.30*sun+vec3(0.55,0.48,0.36)*lamp);
   c=mix(c,vC.rgb*1.15,vC.a);
-  float fog=smoothstep(12.0,42.0,distance(uEye,vP))*(1.0-0.6*vC.a);
-  o=vec4(mix(c,vec3(0.035,0.025,0.07),fog),1.0); }`;
+  float fog=smoothstep(uRange.x,uRange.y,distance(uEye,vP))*(1.0-0.6*vC.a);
+  o=vec4(mix(c,uFog,fog),1.0); }`;
   const TEX_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUV; uniform mat4 uMVP; out vec2 vUV;
 void main(){ vUV=aUV; gl_Position=uMVP*vec4(aPos,1.0); }`;
@@ -208,9 +211,11 @@ void main(){ vec4 c=texture(uT,vUV); if(c.a<0.02) discard; o=c; }`;
     lit = program(LIT_VS, LIT_FS); tex = program(TEX_VS, TEX_FS);
     U.vp = gl.getUniformLocation(lit, 'uVP'); U.eye = gl.getUniformLocation(lit, 'uEye'); U.lamp = gl.getUniformLocation(lit, 'uLamp');
     U.mvp = gl.getUniformLocation(tex, 'uMVP');
+    U.fog = gl.getUniformLocation(lit, 'uFog'); U.range = gl.getUniformLocation(lit, 'uRange'); U.amb = gl.getUniformLocation(lit, 'uAmb');
     MESH = meshes();
-    for (const k in MESH) {
-      const b = batches[k] = { verts: MESH[k].length / 6, n: 0, cap: CAP[k], data: new Float32Array(CAP[k] * 20) };
+    for (const [set, k] of [...Object.keys(MESH).map(k => [batches, k]), ...Object.keys(MESH).map(k => [xray, k])]) {
+      const cap = set === xray ? Math.round(CAP[k] / 3) : CAP[k];
+      const b = set[k] = { verts: MESH[k].length / 6, n: 0, cap, data: new Float32Array(cap * 20) };
       b.vao = gl.createVertexArray(); gl.bindVertexArray(b.vao);
       const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(MESH[k]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
@@ -232,8 +237,9 @@ void main(){ vec4 c=texture(uT,vUV); if(c.a<0.02) discard; o=c; }`;
   const tmpL = new Float32Array(16), tmpM = new Float32Array(16), ID = Q.id();
   /* деталь внутри рамки parent (или в мире, если parent = null) */
   function part(kind, parent, x, y, z, sx, sy, sz, col, emi = 0, q = ID) {
-    const b = batches[kind];
+    const b = cur[kind];
     if (b.n >= b.cap) return;
+    if (tintCol) { col = tintCol; emi = 1; }
     M4.trs(tmpL, [x, y, z], q, sx, sy, sz);
     const m = parent ? M4.mul(tmpM, parent, tmpL) : tmpL;
     const o = b.n * 20;
@@ -252,10 +258,11 @@ void main(){ vec4 c=texture(uT,vUV); if(c.a<0.02) discard; o=c; }`;
     const c = V.lerp(a, b, 0.5);
     part(kind, prefix, c[0], c[1], c[2], t, len, t, col, emi, q);
   }
-  function beginFrame() { for (const k in batches) batches[k].n = 0; }
+  function beginFrame() { for (const set of [batches, xray]) for (const k in set) set[k].n = 0; cur = batches; tintCol = null; }
+  const layer = name => { cur = name === 'x' ? xray : batches; };
+  const tint = col => { tintCol = col; };
   function upload() {
-    for (const k in batches) {
-      const b = batches[k];
+    for (const b of [...Object.values(batches), ...Object.values(xray)]) {
       gl.bindBuffer(gl.ARRAY_BUFFER, b.buf);
       if (b.n) gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.data, 0, b.n * 20);
     }
@@ -281,20 +288,33 @@ void main(){ vec4 c=texture(uT,vUV); if(c.a<0.02) discard; o=c; }`;
     gl.bindVertexArray(null);
   }
 
-  function drawScene(vp, eye, lamp) {
-    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-    gl.useProgram(lit);
-    gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3fv(U.eye, eye); gl.uniform3fv(U.lamp, lamp);
-    gl.bindVertexArray(staticVAO);
-    gl.vertexAttrib4f(2, 1, 0, 0, 0); gl.vertexAttrib4f(3, 0, 1, 0, 0); gl.vertexAttrib4f(4, 0, 0, 1, 0); gl.vertexAttrib4f(5, 0, 0, 0, 1);
-    gl.drawArrays(gl.TRIANGLES, 0, staticCount);
-    for (const k in batches) {
-      const b = batches[k];
+  function drawBatches(set) {
+    for (const k in set) {
+      const b = set[k];
       if (!b.n) continue;
       gl.bindVertexArray(b.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, b.verts, b.n);
     }
     gl.bindVertexArray(null);
+  }
+  /* то, что видно сквозь стены: полупрозрачно и без проверки глубины */
+  function drawXray(vp, eye) {
+    gl.useProgram(lit);
+    gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3fv(U.eye, eye);
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendColor(0, 0, 0, 0.62); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+    drawBatches(xray);
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  }
+  function drawScene(vp, eye, lamp, env) {
+    const E = env || NIGHT;
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.useProgram(lit);
+    gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3fv(U.eye, eye); gl.uniform3fv(U.lamp, lamp);
+    gl.uniform3fv(U.fog, E.fog); gl.uniform2f(U.range, E.near, E.far); gl.uniform3fv(U.amb, E.amb);
+    gl.bindVertexArray(staticVAO);
+    gl.vertexAttrib4f(2, 1, 0, 0, 0); gl.vertexAttrib4f(3, 0, 1, 0, 0); gl.vertexAttrib4f(4, 0, 0, 1, 0); gl.vertexAttrib4f(5, 0, 0, 0, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, staticCount);
+    drawBatches(batches);
   }
   function texture(holder, canvas) {
     if (!holder.tex) {
@@ -318,7 +338,7 @@ void main(){ vec4 c=texture(uT,vUV); if(c.a<0.02) discard; o=c; }`;
     gl.bindVertexArray(null);
   }
   const counts = () => Object.fromEntries(Object.entries(batches).map(([k, b]) => [k, b.n]));
-  return { init, part, seg, beginFrame, upload, staticShape, bake, drawScene, texture, drawPanel, counts, get gl() { return gl; } };
+  return { init, part, seg, beginFrame, upload, staticShape, bake, drawScene, drawXray, layer, tint, texture, drawPanel, counts, get gl() { return gl; } };
 })();
 
 /* Все звуки синтезируются на лету, файлов не нужно */
@@ -375,6 +395,9 @@ const SFX = (() => {
     clank: () => { tone(1500, 0.09, 'square', 0.1, -300); tone(2100, 0.14, 'sine', 0.1, -200, 0.02); noise(0.06, 3500, 0.2); },
     puff: () => { noise(0.18, 700, 0.22); tone(240, 0.2, 'sine', 0.12, 190); },
     pop: () => { noise(0.14, 2500, 0.9); noise(0.3, 400, 0.6); tone(180, 0.18, 'square', 0.25, -140); },
+    bubble: () => [0, 0.09, 0.17, 0.27].forEach((d, i) => tone(380 + i * 110, 0.14, 'sine', 0.14, 420, d)),
+    splash: () => { noise(0.25, 1100, 0.5); tone(520, 0.18, 'sine', 0.18, -340); },
+    hiss: () => { noise(0.6, 5200, 0.4); tone(150, 0.45, 'sawtooth', 0.14, -60); },
     drill: () => { tone(230, 0.2, 'sawtooth', 0.09, 60); tone(470, 0.2, 'square', 0.04, -70); noise(0.18, 3200, 0.1); },
     grind: () => { noise(0.3, 700, 0.3); tone(110, 0.3, 'sawtooth', 0.09, 45); },
     portal: () => { tone(260, 0.4, 'sine', 0.2, 620); tone(390, 0.35, 'sine', 0.12, 700, 0.07); },
@@ -458,15 +481,20 @@ const Net = {
   }
 };
 
-/* Мир: лобби с зеркалом, коридор, верхняя шахта, ствол и глубокая шахта */
+/* Мир: лобби с зеркалом, коридор, три уровня шахт (с тоннелем и рекой), песочница */
 const CRYSTALS = [
-  { n: 'Кварц', v: 10, c: [0.85, 0.88, 0.95] }, { n: 'Аметист', v: 20, c: [0.62, 0.3, 0.95] },
-  { n: 'Цитрин', v: 30, c: [1.0, 0.85, 0.2] }, { n: 'Аквамарин', v: 45, c: [0.35, 0.85, 0.95] },
-  { n: 'Топаз', v: 60, c: [1.0, 0.62, 0.12] }, { n: 'Кошачий глаз', v: 80, c: [0.62, 0.78, 0.16] },
-  { n: 'Изумруд', v: 120, c: [0.08, 0.85, 0.38] }, { n: 'Сапфир', v: 160, c: [0.15, 0.36, 1.0] },
-  { n: 'Рубин', v: 220, c: [0.95, 0.07, 0.2] }, { n: 'Санстоун', v: 300, c: [1.0, 0.42, 0.22] },
-  { n: 'Лунный камень', v: 400, c: [0.7, 0.78, 1.0] }, { n: 'Опал', v: 550, c: [0.98, 0.6, 0.85] },
-  { n: 'Алмаз', v: 750, c: [0.75, 1.0, 1.0] }, { n: 'Обсидиан', v: 1000, c: [0.34, 0.1, 0.46] }
+  /* верхняя шахта: от 1 до 500 */
+  { n: 'Кварц', v: 5, c: [0.85, 0.88, 0.95] }, { n: 'Аметист', v: 15, c: [0.62, 0.3, 0.95] },
+  { n: 'Цитрин', v: 30, c: [1.0, 0.85, 0.2] }, { n: 'Аквамарин', v: 55, c: [0.35, 0.85, 0.95] },
+  { n: 'Топаз', v: 80, c: [1.0, 0.62, 0.12] }, { n: 'Кошачий глаз', v: 120, c: [0.62, 0.78, 0.16] },
+  { n: 'Изумруд', v: 180, c: [0.08, 0.85, 0.38] }, { n: 'Сапфир', v: 260, c: [0.15, 0.36, 1.0] },
+  { n: 'Гранат', v: 360, c: [0.62, 0.05, 0.2] }, { n: 'Санстоун', v: 500, c: [1.0, 0.72, 0.52] },
+  /* нижняя шахта (с 20 уровня): от 500 до 3000 */
+  { n: 'Лунный камень', v: 500, c: [0.7, 0.78, 1.0] }, { n: 'Опал', v: 850, c: [0.98, 0.6, 0.85] },
+  { n: 'Алмаз', v: 1300, c: [0.75, 1.0, 1.0] }, { n: 'Обсидиан', v: 2000, c: [0.34, 0.1, 0.46] },
+  { n: 'Звездолит', v: 3000, c: [0.3, 1.0, 0.72] },
+  /* рубиновая шахта (с 100 уровня) */
+  { n: 'Драконит', v: 5000, c: [1.0, 0.05, 0.08] }, { n: 'Рубин', v: 10000, c: [1.0, 0.5, 0.03] }
 ];
 
 /* мешки для руды и кирки продаются в лавке рядом с машиной */
@@ -490,26 +518,36 @@ const STAND = [-4.3, 0, -5.1];
 /* портал в песочницу на западной стене лобби и сама песочница (отдельная арена далеко справа) */
 const PORTAL = { x: -6, z: -3.5 };
 const ARENA = { x: 40, half: 9, edge: 22, spawn: [40, 0, 4] };
-const pedestalAt = i => [ARENA.x - 8 + i * 1.6, 0.5, -7.4];
+/* монстры за уровень стоят рядом у дальней стены, зимние (за снежинки) у левой */
+const pedestalAt = i => i < ELF ? [ARENA.x + (i - (ELF - 1) / 2) * 1.2, 0.5, -7.4] : [ARENA.x - 8.3, 0.5, -3.4 + (i - ELF) * 1.6];
+
+/* река по дороге в нижнюю шахту и двери, которые открывает уровень */
+const RIVER = { x0: -7, x1: 7, z0: 35.5, z1: 42.5, top: -6.2, bed: -7.5 };
+const inRiver = p => p[0] > RIVER.x0 && p[0] < RIVER.x1 && p[2] > RIVER.z0 && p[2] < RIVER.z1 && p[1] < -4.6;
+const GATES = [{ lv: 20, z: 25.2, name: 'Нижняя шахта' }, { lv: 100, z: 64.25, name: 'Рубиновая шахта' }];
 
 const World = {
   colliders: [], nodes: [],
+  /* двери: пока уровень мал, это стенки */
+  gates: GATES.map(g => ({ a: [-1.5, -6, g.z - 0.15], b: [1.5, -3.2, g.z + 0.15], lv: g.lv })),
   hit(p, r) {
     let best = null;
-    for (const c of this.colliders) {
+    const test = c => {
       const a = c.a, b = c.b;
-      if (p[0] < a[0] - r || p[0] > b[0] + r || p[1] < a[1] - r || p[1] > b[1] + r || p[2] < a[2] - r || p[2] > b[2] + r) continue;
+      if (p[0] < a[0] - r || p[0] > b[0] + r || p[1] < a[1] - r || p[1] > b[1] + r || p[2] < a[2] - r || p[2] > b[2] + r) return;
       const q = [clamp(p[0], a[0], b[0]), clamp(p[1], a[1], b[1]), clamp(p[2], a[2], b[2])];
       const d = V.sub(p, q), dist = V.len(d);
       let n, depth;
-      if (dist > 1e-6) { if (dist >= r) continue; n = V.mul(d, 1 / dist); depth = r - dist; }
+      if (dist > 1e-6) { if (dist >= r) return; n = V.mul(d, 1 / dist); depth = r - dist; }
       else {
         let m = Infinity;
         for (let i = 0; i < 3; i++) for (const [gap, s] of [[p[i] - a[i], -1], [b[i] - p[i], 1]]) if (gap < m) { m = gap; n = [0, 0, 0]; n[i] = s; }
         depth = m + r;
       }
       if (!best || depth > best.depth) best = { n, depth };
-    }
+    };
+    for (const c of this.colliders) test(c);
+    for (const g of this.gates) if (G.save.lv < g.lv) test(g);
     return best;
   },
   /* выталкивает шар из стен; возвращает новое место и нормали касаний */
@@ -559,7 +597,7 @@ function buildWorld() {
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) deco(x0 + w * (i + 0.5), top - 0.25, z0 + d * (j + 0.5), w, 0.5, d, tint(col, 0.22));
   };
 
-  const floor = [0.34, 0.3, 0.38], stone = [0.3, 0.27, 0.36], rock = [0.27, 0.2, 0.22], deep = [0.24, 0.22, 0.37];
+  const floor = [0.34, 0.3, 0.38], stone = [0.3, 0.27, 0.36], rock = [0.27, 0.2, 0.22], deep = [0.24, 0.22, 0.37], ember = [0.33, 0.16, 0.14];
   const wood = [0.45, 0.28, 0.15], metal = [0.4, 0.43, 0.5], gold = [0.9, 0.68, 0.2], lamp = [1.0, 0.82, 0.45];
 
   /* лобби */
@@ -619,55 +657,135 @@ function buildWorld() {
   wall(-2, -1.5, 0, 3, 6.5, 9.5, rock, 0.05); wall(1.5, 2, 0, 3, 6.5, 9.5, rock, 0.05); wall(-2, 2, 3, 3.5, 6.5, 9.5, rock, 0.05);
   for (const z of [7, 9]) { deco(-1.42, 1.5, z, 0.16, 3, 0.16, wood); deco(1.42, 1.5, z, 0.16, 3, 0.16, wood); deco(0, 2.93, z, 3, 0.16, 0.16, wood); deco(-1.45, 1.9, z + 0.25, 0.09, 0.14, 0.09, lamp, 1); }
 
-  /* стены пещеры */
+  /* стены пещеры; в южной внизу проход в тоннель */
   wall(-9.5, -1.5, -6.5, 6, 9.5, 10, rock, 0.09); wall(1.5, 9.5, -6.5, 6, 9.5, 10, rock, 0.09);
   wall(-1.5, 1.5, 3, 6, 9.5, 10, rock, 0.09); wall(-1.5, 1.5, -6.5, -0.5, 9.5, 10, deep, 0.09);
-  wall(-9.5, -9, -6.5, 6, 10, 28, rock, 0.09); wall(9, 9.5, -6.5, 6, 10, 28, rock, 0.09); wall(-9.5, 9.5, -6.5, 6, 28, 28.5, rock, 0.09);
+  wall(-9.5, -9, -0.5, 6, 10, 28, rock, 0.09); wall(9, 9.5, -0.5, 6, 10, 28, rock, 0.09);
+  wall(-9.5, 9.5, -0.5, 6, 28, 28.5, rock, 0.09);
   wall(-9.5, 9.5, 6, 6.5, 9.5, 28.5, [0.17, 0.13, 0.17]);
   /* верхний этаж с дырой ствола */
   slab(-9, 9, 10, 16, 0, rock); slab(-9, 9, 22, 28, 0, rock); slab(-9, -3, 16, 22, 0, rock); slab(3, 9, 16, 22, 0, rock);
-  slab(-9, 9, 10, 28, -6, deep);
   for (const [x, z] of [[-3, 19], [3, 19], [0, 16], [0, 22]]) deco(x, 0.015, z, x ? 0.14 : 6, 0.03, x ? 6 : 0.14, gold, 0.45);
+
+  /* пещера под стволом: отсюда тоннель к нижней шахте */
+  slab(-5, 5, 13, 25.5, -6, deep);
+  wall(-5.5, -5, -6.5, -0.5, 12.5, 25, deep, 0.09); wall(5, 5.5, -6.5, -0.5, 12.5, 25, deep, 0.09);
+  wall(-5.5, 5.5, -6.5, -0.5, 12.5, 13, deep, 0.09);
+  wall(-5.5, -1.5, -6.5, -0.5, 25, 25.5, deep, 0.09); wall(1.5, 5.5, -6.5, -0.5, 25, 25.5, deep, 0.09); wall(-1.5, 1.5, -3.2, -0.5, 25, 25.5, deep, 0.09);
   /* спиральные ступеньки в стволе */
   for (let i = 0; i < 15; i++) {
     const a = (14 - i) * Math.PI * 2 / 15, top = -6 + 0.4 * (i + 1);
     box(Math.cos(a) * 2.4, top - 0.08, 19 + Math.sin(a) * 2.4, 1.2, 0.16, 1.2, tint(wood, 0.25));
   }
   box(0, -4.5, 19, 1.1, 3, 1.1, deep);
+
+  /* тоннель к реке */
+  const tunnel = (z0, z1, col) => {
+    slab(-1.5, 1.5, z0, z1, -6, col);
+    wall(-2, -1.5, -6.5, -3.2, z0, z1, col, 0.06); wall(1.5, 2, -6.5, -3.2, z0, z1, col, 0.06);
+    wall(-2, 2, -3.2, -2.8, z0, z1, col, 0.06);
+    for (let z = z0 + 1.2; z < z1 - 0.5; z += 2.4) {
+      for (const s of [-1, 1]) deco(s * 1.43, -4.6, z, 0.14, 2.8, 0.16, wood);
+      deco(0, -3.28, z, 3, 0.14, 0.16, wood); deco(-1.4, -4.2, z + 0.25, 0.09, 0.15, 0.09, lamp, 1);
+    }
+  };
+  tunnel(25.5, 34, deep);
+  for (const x of [-0.35, 0.35]) deco(x, -5.96, 29.6, 0.07, 0.06, 7.6, metal, 0.15);
+  for (let z = 26; z < 33.4; z += 0.6) deco(0, -5.98, z, 1, 0.03, 0.14, wood);
+
+  /* река: два берега, дно и своды */
+  solid(RIVER.x0, RIVER.x1, -8, -6, 34, RIVER.z0); solid(RIVER.x0, RIVER.x1, -8, -6, RIVER.z1, 44);
+  solid(RIVER.x0, RIVER.x1, -8, RIVER.bed, RIVER.z0, RIVER.z1);
+  for (let x = -6.5; x < 7; x += 1) {
+    for (const [z0, z1] of [[34, RIVER.z0], [RIVER.z1, 44]]) deco(x, -7, (z0 + z1) / 2, 1, 2, z1 - z0, tint(rock, 0.3));
+    for (let z = RIVER.z0 + 0.5; z < RIVER.z1; z += 1) deco(x, RIVER.bed - 0.2, z, 1, 0.4, 1, tint([0.14, 0.2, 0.3], 0.3));
+  }
+  wall(-7.5, -7, -8, -1.5, 34, 44, deep, 0.12); wall(7, 7.5, -8, -1.5, 34, 44, deep, 0.12);
+  wall(-7.5, -1.5, -8, -1.5, 33.5, 34, deep, 0.12); wall(1.5, 7.5, -8, -1.5, 33.5, 34, deep, 0.12); wall(-1.5, 1.5, -3.2, -1.5, 33.5, 34, deep, 0.12);
+  wall(-7.5, 7.5, -1.5, -1, 33.5, 44, [0.14, 0.13, 0.22], 0.2);
+  /* мостки на берегах и столбики */
+  for (const z of [RIVER.z0 - 0.25, RIVER.z1 + 0.25]) {
+    deco(0, -5.985, z, 3, 0.04, 0.5, wood);
+    for (const x of [-1.6, 1.6]) { GFX.staticShape('cyl', [x, -5.65, z], [0.14, 0.7, 0.14], wood); deco(x, -5.25, z, 0.14, 0.14, 0.14, lamp, 1); }
+  }
+  for (const [x, z] of [[-6.85, 37], [6.85, 40.5], [-6.85, 41.5], [6.85, 36.5]]) deco(x, -3.4, z, 0.14, 0.3, 0.2, [0.4, 0.75, 1], 1);
+  /* дыры в стенах, откуда вытекает и куда уходит вода */
+  for (const x of [-6.99, 6.99]) deco(x, -6.45, 39, 0.02, 0.9, 7, [0.02, 0.04, 0.09]);
+
+  /* нижняя шахта: большой зал с двумя скалами */
+  slab(-9, 9, 44, 64.5, -6, deep);
+  wall(-9.5, -9, -6.5, -0.8, 44, 64.5, deep, 0.12); wall(9, 9.5, -6.5, -0.8, 44, 64.5, deep, 0.12);
+  wall(-9.5, -1.5, -6.5, -0.8, 44, 44.5, deep, 0.09); wall(1.5, 9.5, -6.5, -0.8, 44, 44.5, deep, 0.09); wall(-1.5, 1.5, -3.2, -0.8, 44, 44.5, deep, 0.09);
+  wall(-9.5, -1.5, -6.5, -0.8, 64, 64.5, deep, 0.12); wall(1.5, 9.5, -6.5, -0.8, 64, 64.5, deep, 0.12); wall(-1.5, 1.5, -3.2, -0.8, 64, 64.5, deep, 0.12);
+  wall(-9.5, 9.5, -0.8, -0.3, 44, 64.5, [0.14, 0.12, 0.22], 0.25);
+  box(-4, -4.9, 53, 1.2, 2.2, 1.2, tint(deep, 0.3)); box(4, -4.7, 57, 1.2, 2.6, 1.2, tint(deep, 0.3));
+  for (const z of [47, 53, 59]) for (const x of [-8.93, 8.93]) { deco(x, -2.6, z, 0.12, 0.26, 0.18, lamp, 1); deco(x, -2.43, z, 0.2, 0.06, 0.26, metal); }
+
+  /* дальний проход и рубиновая шахта */
+  tunnel(64.5, 72.5, ember);
+  for (const z of [65.3, 68, 70.7]) for (const s of [-1, 1]) deco(s * 1.47, -4.4, z, 0.04, 0.12, 1.2, gold, 0.55);
+  slab(-6, 6, 72.5, 86, -6, ember);
+  wall(-6.5, -6, -6.5, -1, 72.5, 86.5, ember, 0.14); wall(6, 6.5, -6.5, -1, 72.5, 86.5, ember, 0.14);
+  wall(-6.5, 6.5, -6.5, -1, 86, 86.5, ember, 0.14);
+  wall(-6.5, -1.5, -6.5, -1, 72.5, 73, ember, 0.1); wall(1.5, 6.5, -6.5, -1, 72.5, 73, ember, 0.1); wall(-1.5, 1.5, -3.2, -1, 72.5, 73, ember, 0.1);
+  wall(-6.5, 6.5, -1, -0.5, 72.5, 86.5, [0.22, 0.09, 0.1], 0.3);
+  for (const x of [-2.5, 2.5]) { box(x, -5.75, 80, 0.9, 0.5, 0.9, [0.3, 0.12, 0.1]); deco(x, -5.49, 80, 0.96, 0.03, 0.96, gold, 0.55); }
+  deco(0, -5.985, 79.5, 0.14, 0.03, 12, gold, 0.6); for (const z of [75, 84]) deco(0, -5.985, z, 8, 0.03, 0.14, gold, 0.6);
+  for (const [x, z] of [[-5.3, 73.8], [5.3, 73.8], [-5.3, 85.2], [5.3, 85.2]]) {
+    /* чаши с огнём и горки золота */
+    GFX.staticShape('cyl', [x, -5.55, z], [0.18, 0.9, 0.18], metal);
+    GFX.staticShape('cyl', [x, -5.05, z], [0.55, 0.16, 0.55], gold, 0.35);
+    for (let i = 0; i < 4; i++) GFX.staticShape('cone', [x + (R() - 0.5) * 0.2, -4.8, z + (R() - 0.5) * 0.2], [0.18, 0.34 + R() * 0.2, 0.18], i % 2 ? [1, 0.55, 0.1] : [1, 0.85, 0.3], 1);
+  }
+  for (const [x, z] of [[-4.6, 77], [4.7, 82.5], [-4.2, 84], [4.4, 75.5]]) for (let i = 0; i < 26; i++) {
+    const a = R() * 6.3, r = R() * 0.6;
+    GFX.staticShape('cyl', [x + Math.cos(a) * r, -5.98 + (0.6 - r) * R() * 0.35, z + Math.sin(a) * r], [0.14, 0.03, 0.14], tint(gold, 0.3), 0.35, Q.x((R() - 0.5) * 0.8));
+  }
+
   /* столбы и уступы для лазания */
   for (const [x, z, h] of [[-5, 13, 2.4], [5, 14, 1.8], [-6, 24, 3.6], [6, 23, 3]]) box(x, h / 2, z, 1, h, 1, tint(rock, 0.3));
   box(0, 2.3, 27.5, 7, 0.25, 1, wood); box(-4.2, 0.5, 27.4, 1.2, 1, 1.2, tint(rock)); box(4.2, 0.8, 27.4, 1.2, 1.6, 1.2, tint(rock));
-  box(-8.4, -4.9, 16, 1.2, 0.25, 3, wood); box(8.4, -4.4, 24, 1.2, 0.25, 3, wood);
   /* лобби: золотой поясок, фонари, друзы по углам и следы лап к шахте */
   const trim = [0.5, 0.36, 0.14];
   deco(-2.85, 1.85, -5.985, 6.3, 0.07, 0.03, trim, 0.25); deco(4.8, 1.85, -5.985, 2.4, 0.07, 0.03, trim, 0.25);
   deco(-5.985, 1.85, 0, 0.03, 0.07, 12, trim, 0.25); deco(5.985, 1.85, 0, 0.03, 0.07, 12, trim, 0.25);
   for (const x of [-3.75, 3.75]) deco(x, 1.85, 5.985, 4.5, 0.07, 0.03, trim, 0.25);
-  for (const [x, z] of [[-5.9, -1.9], [-5.9, 3.4], [5.9, -3.2], [5.9, 3.4]]) { deco(x, 2.45, z, 0.14, 0.34, 0.2, lamp, 1); deco(x, 2.66, z, 0.24, 0.07, 0.3, metal); deco(x, 2.25, z, 0.2, 0.05, 0.26, metal); }
+  for (const [x, z] of [[-5.9, -2.55], [-5.9, 3.4], [5.9, -3.2], [5.9, 3.4]]) { deco(x, 2.45, z, 0.14, 0.34, 0.2, lamp, 1); deco(x, 2.66, z, 0.24, 0.07, 0.3, metal); deco(x, 2.25, z, 0.2, 0.05, 0.26, metal); }
   const cluster = (x, y, z, col, s, emi = 0.55) => { for (let i = 0; i < 7; i++) {
     const h = s * (0.5 + R());
     GFX.staticShape('gem', [x + (R() - 0.5) * s, y + h * 0.3, z + (R() - 0.5) * s], [h * 0.34, h, h * 0.34], col, emi, Q.mul(Q.y(R() * 6), Q.z((R() - 0.5) * 1.1)));
   } };
-  cluster(-5.5, 0, -5.4, [0.62, 0.3, 0.95], 0.55); cluster(4.6, 0, -5.55, [0.1, 0.85, 0.4], 0.45); cluster(-5.55, 0, -1.3, [0.35, 0.85, 0.95], 0.4);
+  cluster(-5.5, 0, -5.4, [0.62, 0.3, 0.95], 0.55); cluster(4.6, 0, -5.55, [0.1, 0.85, 0.4], 0.45); cluster(-5.55, 0, 2.3, [0.35, 0.85, 0.95], 0.4);
   cluster(-2.1, 0, 5.6, [1, 0.62, 0.12], 0.5); cluster(2.1, 0, 5.6, [0.95, 0.07, 0.2], 0.5);
-  const paw = (x, z, col) => {
-    GFX.staticShape('cyl', [x, 0.008, z], [0.26, 0.012, 0.21], col, 0.4);
-    for (const [dx, dz] of [[-0.15, 0.13], [-0.055, 0.2], [0.055, 0.2], [0.15, 0.13]]) GFX.staticShape('cyl', [x + dx, 0.008, z + dz], [0.085, 0.012, 0.095], col, 0.4);
+  cluster(-4.6, -6, 24.4, [0.62, 0.3, 0.95], 0.45); cluster(4.5, -6, 14, [0.35, 0.85, 0.95], 0.45);
+  cluster(-8.3, -6, 45.3, [0.3, 1, 0.72], 0.7); cluster(8.3, -6, 63.2, [0.75, 0.6, 1], 0.7);
+  cluster(-5.4, -6, 85.3, [1, 0.5, 0.05], 0.8); cluster(5.4, -6, 85.3, [1, 0.08, 0.1], 0.8); cluster(0, -6, 85.5, [1, 0.5, 0.05], 0.55);
+  const paw = (x, z, col, y = 0) => {
+    GFX.staticShape('cyl', [x, y + 0.008, z], [0.26, 0.012, 0.21], col, 0.4);
+    for (const [dx, dz] of [[-0.15, 0.13], [-0.055, 0.2], [0.055, 0.2], [0.15, 0.13]]) GFX.staticShape('cyl', [x + dx, y + 0.008, z + dz], [0.085, 0.012, 0.095], col, 0.4);
   };
   for (let i = 0; i < 6; i++) paw(i % 2 ? 0.28 : -0.28, 0.7 + i * 0.8, [0.75, 0.55, 0.18]);
+  for (let i = 0; i < 4; i++) paw(i % 2 ? 0.26 : -0.26, 22 + i * 0.8, [0.45, 0.8, 1], -6);
   /* камни и сталактиты (только красота) */
-  for (let i = 0; i < 150; i++) {
-    const side = Math.floor(R() * 3), y = (R() < 0.45 ? -6 : 0) + R() * 0.35;
-    const x = side === 0 ? -9 : side === 1 ? 9 : -9 + R() * 18, z = side === 2 ? 28 : 10 + R() * 18;
-    const s = 0.2 + R() * 0.7;
-    deco(x, y, z, s, s * (0.5 + R()), s, tint(y < -1 ? deep : rock, 0.4), 0, Q.mul(Q.y(R() * 6), Q.x(R() * 0.8)));
-  }
-  for (let i = 0; i < 70; i++) {
-    const h = 0.3 + R() * 1.1;
-    GFX.staticShape('cone', [-8.7 + R() * 17.4, 6 - h / 2, 10.3 + R() * 17.4], [h * 0.35, h, h * 0.35], tint(rock, 0.3), 0, Q.x(Math.PI));
-  }
+  const stones = (n, x0, x1, z0, z1, y, col) => {
+    for (let i = 0; i < n; i++) {
+      const side = Math.floor(R() * 3);
+      const x = side === 0 ? x0 : side === 1 ? x1 : x0 + R() * (x1 - x0), z = side === 2 ? z1 : z0 + R() * (z1 - z0);
+      const s = 0.2 + R() * 0.6;
+      deco(x, y + R() * 0.3, z, s, s * (0.5 + R()), s, tint(col, 0.4), 0, Q.mul(Q.y(R() * 6), Q.x(R() * 0.8)));
+    }
+  };
+  stones(90, -9, 9, 10, 28, 0, rock); stones(18, -5, 5, 13, 25, -6, deep); stones(60, -9, 9, 44.5, 64, -6, deep); stones(18, -6, 6, 73, 86, -6, ember);
+  const spikes = (n, x0, x1, z0, z1, top, col) => {
+    for (let i = 0; i < n; i++) {
+      const h = 0.25 + R() * 0.9;
+      GFX.staticShape('cone', [x0 + R() * (x1 - x0), top - h / 2, z0 + R() * (z1 - z0)], [h * 0.35, h, h * 0.35], tint(col, 0.3), 0, Q.x(Math.PI));
+    }
+  };
+  spikes(70, -8.7, 8.7, 10.3, 27.7, 6, rock); spikes(20, -6.6, 6.6, 34.5, 43.5, -1.5, deep); spikes(34, -8.7, 8.7, 45, 63.5, -0.8, deep); spikes(18, -5.6, 5.6, 73.5, 85.5, -1, ember);
   /* фонари */
-  for (const z of [12, 17.5, 23, 27]) for (const x of [-8.93, 8.93]) for (const y of [2.6, -3.2]) { deco(x, y, z, 0.12, 0.26, 0.18, lamp, 1); deco(x, y + 0.17, z, 0.2, 0.06, 0.26, metal); }
+  for (const z of [12, 17.5, 23, 27]) for (const x of [-8.93, 8.93]) { deco(x, 2.6, z, 0.12, 0.26, 0.18, lamp, 1); deco(x, 2.77, z, 0.2, 0.06, 0.26, metal); }
+  for (const z of [15, 20, 23.5]) for (const x of [-4.93, 4.93]) { deco(x, -3.4, z, 0.12, 0.26, 0.18, lamp, 1); deco(x, -3.23, z, 0.2, 0.06, 0.26, metal); }
   /* рельсы и вагонетка */
   for (const x of [-0.35, 0.35]) deco(x, 0.04, 12.7, 0.07, 0.06, 6, metal, 0.15);
   for (let z = 9.9; z < 15.7; z += 0.6) deco(0, 0.02, z, 1, 0.03, 0.14, wood);
@@ -684,30 +802,39 @@ function buildWorld() {
       const u = (R() - 0.5) * 0.28, v = (R() - 0.5) * 0.28, o = 0.05 + R() * 0.07;
       shards.push({ p: V.add(V.add(p, V.mul(n, o)), V.add(V.mul(t1, u), V.mul(t2, v))), q: Q.mul(Q.y(R() * 6), Q.z((R() - 0.5) * 1.2)), s: 0.09 + R() * 0.1 });
     }
-    for (let i = 0; i < 4; i++) GFX.staticShape('gem', V.add(p, V.add(V.mul(t1, (R() - 0.5) * 0.3), V.mul(t2, (R() - 0.5) * 0.3))), [0.32, 0.2, 0.32], tint(deep, 0.5), 0, Q.y(R() * 6));
+    for (let i = 0; i < 4; i++) GFX.staticShape('gem', V.add(p, V.add(V.mul(t1, (R() - 0.5) * 0.3), V.mul(t2, (R() - 0.5) * 0.3))), [0.32, 0.2, 0.32], tint(y < -1 ? (z > 70 ? ember : deep) : deep, 0.5), 0, Q.y(R() * 6));
     World.nodes.push({ p: V.add(p, V.mul(n, 0.1)), n, type, hp: 3, back: 0, cool: 0, shards });
   };
-  N(-8.95, 0.6, 12, 1, 0, 0, 0); N(-8.95, 1.2, 17, 1, 0, 0, 1); N(-8.95, 0.5, 21, 1, 0, 0, 3); N(-8.95, 1.0, 26, 1, 0, 0, 5);
-  N(8.95, 0.7, 12.5, -1, 0, 0, 1); N(8.95, 1.3, 18, -1, 0, 0, 2); N(8.95, 0.5, 25, -1, 0, 0, 4);
+  /* верхняя шахта */
+  N(-8.95, 0.6, 12, 1, 0, 0, 0); N(-8.95, 1.2, 17, 1, 0, 0, 1); N(-8.95, 0.5, 21, 1, 0, 0, 3); N(-8.95, 1.0, 26, 1, 0, 0, 5); N(-8.95, 2.3, 23, 1, 0, 0, 7);
+  N(8.95, 0.7, 12.5, -1, 0, 0, 1); N(8.95, 1.3, 18, -1, 0, 0, 2); N(8.95, 0.5, 25, -1, 0, 0, 4); N(8.95, 2.2, 15, -1, 0, 0, 8);
   N(-6, 0.6, 27.95, 0, 0, -1, 2); N(-1.8, 1.0, 27.95, 0, 0, -1, 4); N(1.8, 0.5, 27.95, 0, 0, -1, 6); N(6.2, 1.2, 27.95, 0, 0, -1, 3);
   N(-4.6, 0.6, 10.05, 0, 0, 1, 0); N(4.4, 0.8, 10.05, 0, 0, 1, 0);
   N(-5, 1.0, 13.52, 0, 0, 1, 2); N(5, 0.8, 13.48, 0, 0, -1, 1); N(-5, 0.03, 18.5, 0, 1, 0, 0); N(6, 0.03, 20, 0, 1, 0, 5);
-  N(-8.95, -5.3, 13, 1, 0, 0, 6); N(-8.95, -4.5, 19, 1, 0, 0, 7); N(-8.95, -5.4, 25, 1, 0, 0, 9);
-  N(8.95, -5.2, 14, -1, 0, 0, 7); N(8.95, -4.6, 21, -1, 0, 0, 10); N(8.95, -5.4, 26, -1, 0, 0, 8);
-  N(-5, -5.3, 27.95, 0, 0, -1, 11); N(0, -4.8, 27.95, 0, 0, -1, 13); N(5, -5.3, 27.95, 0, 0, -1, 12);
-  N(-5, -5.2, 10.05, 0, 0, 1, 8); N(5, -4.9, 10.05, 0, 0, 1, 9);
-  N(-5, -5.97, 22, 0, 1, 0, 9); N(5, -5.97, 17, 0, 1, 0, 10); N(0, -5.97, 25, 0, 1, 0, 11); N(-2, -5.97, 13, 0, 1, 0, 8);
-  N(0, -2.97, 19, 0, 1, 0, 12);
+  N(-6, 3.62, 24, 0, 1, 0, 9); N(6, 3.02, 23, 0, 1, 0, 8); N(-5, 2.42, 13, 0, 1, 0, 7); N(5, 1.82, 14, 0, 1, 0, 6); N(0, 2.45, 27.5, 0, 1, 0, 9);
+  N(0, -2.97, 19, 0, 1, 0, 9);
   /* руда под самым потолком: долезть по стене (или долететь) и добить, как любую другую */
   for (let i = 0; i < 26; i++) {
     const left = i % 2, z = 11 + (i >> 1) * 1.25 + R() * 0.5, y = 3.6 + R() * 1.8;
     N(left ? -8.95 : 8.95, y, z, left ? 1 : -1, 0, 0, Math.floor(R() * 9));
   }
-  /* мостик от ступенек к алмазу на столбе */
+  /* мостик от ступенек к жиле на столбе */
   box(-1.2, -3.06, 18.62, 1.4, 0.12, 0.5, wood);
   for (const x of [-1.75, -1.2, -0.65]) deco(x, -2.99, 18.62, 0.07, 0.02, 0.56, [0.28, 0.16, 0.08]);
+  /* нижняя шахта: от 500 до 3000 */
+  N(-8.95, -5.3, 47, 1, 0, 0, 10); N(-8.95, -4.5, 51.5, 1, 0, 0, 11); N(-8.95, -5.2, 56.5, 1, 0, 0, 12); N(-8.95, -4.4, 61.5, 1, 0, 0, 13);
+  N(8.95, -5.2, 48, -1, 0, 0, 11); N(8.95, -4.6, 53, -1, 0, 0, 10); N(8.95, -5.3, 58.5, -1, 0, 0, 13); N(8.95, -4.5, 62, -1, 0, 0, 12);
+  N(-6, -5.2, 63.95, 0, 0, -1, 14); N(-3.3, -4.8, 63.95, 0, 0, -1, 10); N(3.3, -5.3, 63.95, 0, 0, -1, 12); N(6, -4.6, 63.95, 0, 0, -1, 13);
+  N(-5, -5.2, 44.55, 0, 0, 1, 10); N(5, -4.9, 44.55, 0, 0, 1, 11);
+  N(-5.5, -5.97, 55, 0, 1, 0, 12); N(5.5, -5.97, 50, 0, 1, 0, 13); N(0, -5.97, 61, 0, 1, 0, 14); N(-2, -5.97, 49, 0, 1, 0, 10); N(2.2, -5.97, 55, 0, 1, 0, 11);
+  N(4, -3.37, 57, 0, 1, 0, 14); N(-4, -3.77, 53, 0, 1, 0, 13);
+  /* рубиновая шахта: только драконит и оранжевый рубин */
+  N(-5.95, -5.2, 75.5, 1, 0, 0, 15); N(-5.95, -4.4, 79, 1, 0, 0, 16); N(-5.95, -5.1, 82.5, 1, 0, 0, 15);
+  N(5.95, -5.1, 76, -1, 0, 0, 16); N(5.95, -4.6, 80.5, -1, 0, 0, 15); N(5.95, -5.2, 83.5, -1, 0, 0, 16);
+  N(-3, -4.8, 85.95, 0, 0, -1, 16); N(0, -4.3, 85.95, 0, 0, -1, 15); N(3, -5.1, 85.95, 0, 0, -1, 16);
+  N(-2.5, -5.47, 80, 0, 1, 0, 15); N(2.5, -5.47, 80, 0, 1, 0, 16);
 
-  /* порталы: фиолетовая дверь в каменной рамке */
+  /* порталы: фиолетовая дверь (песочница) и синяя (зима) в рамках */
   const violet = [0.42, 0.14, 0.85], frame = [0.16, 0.13, 0.24];
   /* ширина, высота, цвет: от тёмного края к светлой середине */
   const layers = [[1.1, 2.1, [0.2, 0.06, 0.45]], [0.86, 1.78, [0.32, 0.1, 0.68]], [0.6, 1.38, violet], [0.32, 0.9, [0.58, 0.3, 0.98]]];
@@ -730,8 +857,8 @@ function buildWorld() {
   for (const [x, z] of [[-4.5, -2.5], [4.5, -2.5], [-4.5, 3.5], [4.5, 3.5]]) { box(A.x + x, 1.1, z, 0.9, 2.2, 0.9, tint(stone)); deco(A.x + x, 2.26, z, 1.04, 0.12, 1.04, gold, 0.4); }
   for (const [x, z] of [[-8, 8], [8, 8], [0, -3.5]]) { box(A.x + x, 0.4, z, 0.8, 0.8, 0.8, tint(wood)); deco(A.x + x, 0.4, z, 0.83, 0.1, 0.83, [0.28, 0.16, 0.08]); }
   for (let i = 0; i < MONSTERS.length; i++) {
-    const [x, y, z] = pedestalAt(i);
-    box(x, y / 2, z, 0.9, y, 0.9, [0.25, 0.2, 0.38]); deco(x, y + 0.005, z, 0.74, 0.012, 0.74, gold, 0.45);
+    const [x, y, z] = pedestalAt(i), winter = i >= ELF;
+    box(x, y / 2, z, 0.9, y, 0.9, winter ? [0.62, 0.74, 0.92] : [0.25, 0.2, 0.38]); deco(x, y + 0.005, z, 0.74, 0.012, 0.74, winter ? [1, 1, 1] : gold, 0.45);
   }
   /* выход обратно в лобби */
   layers.forEach(([w, h, c], i) => deco(A.x, 1.05, 8.965 - i * 0.004, w, h, 0.02, c, 0.85));
@@ -740,6 +867,7 @@ function buildWorld() {
   deco(A.x, 0.015, 8.85, 1.1, 0.03, 0.3, violet, 0.9);
   cluster(x0 + 0.7, 0, -8.4, [0.62, 0.3, 0.95], 0.6); cluster(x1 - 0.7, 0, -8.4, [0.35, 0.85, 0.95], 0.6);
   for (let i = 0; i < 80; i++) GFX.staticShape('gem', [x0 - 4 + R() * 26, 6.5 + R() * 4, -12 + R() * 24], [0.09, 0.09, 0.09], R() < 0.3 ? [1, 0.85, 0.4] : [0.85, 0.9, 1], 1);
+  buildWinter({ R, tint, solid, deco, box, wall, cluster });
   GFX.bake();
 }
 
@@ -755,10 +883,17 @@ const MONSTERS = [
   { name: 'Разряд', lv: 140, w: 'stun', desc: 'Шокер по курку. 2 с: упал. 5 с: ослаб. 10 с: выбит.' },
   { name: 'Крюк', lv: 160, w: 'hook', desc: 'Кот-пират. Курок или A: крюк на цепи летит недалеко и тащит добычу к тебе.' },
   { name: 'Танк', lv: 180, w: 'grab', desc: 'Рыжий качок. Схвати кота и нажми курок или A: за 3 секунды он лопнет.' },
-  { name: 'Дрель', lv: 200, w: 'drill', desc: 'Весь красный, вместо правой лапы дрель. Держи курок и касайся.' }
+  { name: 'Дрель', lv: 200, w: 'drill', desc: 'Весь красный, вместо правой лапы дрель. Держи курок и касайся.' },
+  { name: 'Фишмен', lv: 220, w: 'fish', desc: 'Кот в кухонной скатерти. Курок или A: рыбка из лапы, и все рядом теряют управление.' },
+  { name: 'Шокер 2.0', lv: 240, w: 'zap2', desc: 'Накачанная лапа с молниями. Держи курок: бьёт всех вокруг, 5 секунд и выбиты.' },
+  { name: 'Страшный кот', lv: 260, w: 'scare', desc: 'Кто рядом: шерсть дыбом и на 20% медленнее. Курок или A: жуткое шипение.' },
+  /* зимние: не по уровню, а за снежинки */
+  { name: 'Эльф кот', lv: 0, price: 3000, w: 'elf', desc: 'Курок: три эльфика бегут к цели и царапают. Она падает на 3 секунды.' },
+  { name: 'Олень кот', lv: 0, price: 4000, w: 'deer', desc: 'Кнопка A: олений взгляд. 5 секунд видно всех даже за стеной.' },
+  { name: 'Санта кот', lv: 0, price: 5000, w: 'santa', desc: 'Трость тянет к себе и выбивает. Кнопка A: кинуть подарок с сюрпризом.' }
 ];
 /* номера новых монстров в списке */
-const HOOK = 8, TANK = 9, DRILL = 10;
+const HOOK = 8, TANK = 9, DRILL = 10, FISH = 11, SHOCK2 = 12, SCARY = 13, ELF = 14, DEER = 15, SANTA = 16;
 const FUR_COLORS = [[0.09, 0.08, 0.11], [0.92, 0.9, 0.86], [0.95, 0.55, 0.15], [0.5, 0.52, 0.56], [0.2, 0.45, 0.95], [0.97, 0.45, 0.7], [0.2, 0.75, 0.35], [0.55, 0.25, 0.85]];
 
 /* где сейчас опасная часть оружия (для попаданий) */
@@ -814,6 +949,10 @@ function showHands(mon, head, yq) {
   if (mon === TANK) return [-1, 1].map(k => at(k * 0.37, -0.11, -0.05, Q.mul(yq, Q.x(1.2))));
   const hands = [at(-0.25, -0.4, -0.18), at(0.25, -0.4, -0.18)];
   if (mon === HOOK) hands[1] = at(0.31, -0.2, -0.2, Q.mul(yq, Q.mul(Q.y(-0.35), Q.x(0.45))));
+  if (mon === FISH) hands[1] = at(0.3, -0.26, -0.26, Q.mul(yq, Q.y(-0.45)));
+  if (mon === SHOCK2) hands[1] = at(0.34, -0.24, -0.2, Q.mul(yq, Q.mul(Q.y(-0.4), Q.x(0.35))));
+  if (mon === SCARY) return [-1, 1].map(k => at(k * 0.27, -0.22, -0.24, Q.mul(yq, Q.x(0.35))));
+  if (mon === SANTA) hands[1] = at(0.3, -0.24, -0.18, Q.mul(yq, Q.mul(Q.y(-0.75), Q.x(1.05))));
   if (mon === DRILL) hands[1] = at(0.27, -0.3, -0.24, Q.mul(yq, Q.y(-0.5)));
   return hands;
 }
@@ -837,7 +976,7 @@ function drawPick(F, tier, T = 0) {
 
 /* o.pick: в правой лапе кирка, оружие монстра убрано */
 function drawCat(o) {
-  const P = GFX.part, s = o.s, T = o.time || 0, kind = o.pick ? 'pick' : MONSTERS[o.mon].w;
+  const P = GFX.part, s = o.s, T = o.time || 0, kind = o.pick ? 'pick' : o.shovel ? 'shovel' : MONSTERS[o.mon].w;
   const yq = Q.y(Q.yaw(o.head.q)), pre = o.prefix || null;
   const frame = (p, q) => { const m = M4.frame(p, q, s); return pre ? M4.mul(M4.create(), pre, m) : m; };
   const sub = (F, p, q) => M4.mul(M4.create(), F, M4.trs(M4.create(), p, q, 1, 1, 1));
@@ -849,9 +988,9 @@ function drawCat(o) {
   const metal = [0.55, 0.6, 0.68], steel = [0.75, 0.8, 0.86], darkMetal = [0.28, 0.3, 0.36], rust = [0.6, 0.3, 0.13], wood = [0.5, 0.31, 0.15];
   const purple = [0.26, 0.11, 0.36], orange = [0.96, 0.52, 0.1], ash = [0.46, 0.45, 0.5], leather = [0.27, 0.15, 0.09], crimson = [0.82, 0.08, 0.1], brown = [0.46, 0.29, 0.17], night = [0.08, 0.08, 0.14], yellow = [1, 0.86, 0.1];
   const teal = [0.2, 0.42, 0.52], ginger = [0.97, 0.52, 0.12], stripe = [0.72, 0.3, 0.05], red = [0.9, 0.07, 0.05], deepRed = [0.55, 0.02, 0.03], navy = [0.1, 0.15, 0.42], flat = Q.x(-Math.PI / 2);
-  const fur = [mine, metal, purple, ash, ash, crimson, brown, night, teal, ginger, red][o.mon];
+  const fur = [mine, metal, purple, ash, ash, crimson, brown, night, teal, ginger, red, [0.6, 0.74, 0.84], [0.09, 0.1, 0.16], [0.045, 0.032, 0.06], [0.24, 0.62, 0.24], [0.56, 0.36, 0.19], [0.88, 0.84, 0.8]][o.mon];
   const light = o.mon === DRILL ? [1, 0.3, 0.2] : fur.map(v => v * 0.55 + 0.42);
-  const eyeCol = [[0.55, 1, 0.45], yellow, [1, 0.15, 0.1], white, white, [1, 0.95, 0.8], [0.95, 0.9, 0.6], [0.3, 1, 1], [1, 0.82, 0.2], [0.55, 1, 0.4], [1, 0.97, 0.75]][o.mon];
+  const eyeCol = [[0.55, 1, 0.45], yellow, [1, 0.15, 0.1], white, white, [1, 0.95, 0.8], [0.95, 0.9, 0.6], [0.3, 1, 1], [1, 0.82, 0.2], [0.55, 1, 0.4], [1, 0.97, 0.75]][o.mon] || white;
 
   const ears = (F, c, x = 0.09, y = 0.15, only = 0) => {
     for (const k of only ? [only] : [-1, 1]) {
@@ -874,9 +1013,12 @@ function drawCat(o) {
     for (const k of [-1, 1]) for (const d of [-1, 1]) P('cube', F, k * 0.13, y - 0.012 + d * 0.016, z + 0.015, 0.13, 0.004, 0.004, white, 0.5, Q.z(k * d * 0.18));
   };
 
+  const kit = { ears, eye, fang, muzzle };
+
   /* голова (свою не рисуем, чтобы не мешала смотреть) */
   if (!o.first) {
-    if (o.mon === 0) {
+    if (o.mon >= FISH) drawNewHead(o, H, fur, kit);
+    else if (o.mon === 0) {
       const open = o.ext || 0;
       P('ball', H, 0, -0.035, 0, 0.3, 0.2, 0.28, fur);
       const lid = sub(sub(H, [0, 0.015, 0.12], Q.x(open * 1.7)), [0, -0.015, -0.12], Q.id());
@@ -1004,7 +1146,8 @@ function drawCat(o) {
   }
 
   /* тело, лапки, хвост */
-  if (o.mon === 1) {
+  if (o.mon >= FISH) drawNewBody(o, B, fur, light);
+  else if (o.mon === 1) {
     P('cube', B, 0, 0, 0, 0.29, 0.34, 0.22, metal);
     P('cube', B, -0.06, -0.07, -0.113, 0.1, 0.09, 0.008, rust);
     P('cube', B, 0.05, 0.06, -0.113, 0.09, 0.06, 0.008, darkMetal);
@@ -1059,12 +1202,14 @@ function drawCat(o) {
     P('cube', B, 0.002, 0.028, -0.148, 0.095, 0.028, 0.016, yellow, 1, Q.z(0.15));
     P('cube', B, 0.016, -0.028, -0.146, 0.03, 0.11, 0.016, yellow, 1, Q.z(-0.6));
   }
-  const legCol = o.mon === 6 ? [0.2, 0.25, 0.45] : o.mon === HOOK ? navy : fur;
-  const legW = o.mon === TANK ? 0.125 : 0.09;
+  const legCol = o.mon === 6 ? [0.2, 0.25, 0.45] : o.mon === HOOK ? navy : o.mon === SANTA ? [0.85, 0.07, 0.09] : o.mon === ELF ? [0.2, 0.5, 0.2] : fur;
+  const legW = o.mon === TANK ? 0.125 : o.mon === SCARY ? 0.055 : 0.09;
+  const footCol = o.mon === 6 ? wood : o.mon === 1 ? darkMetal : o.mon === SANTA ? black : o.mon === ELF ? [0.55, 0.12, 0.08] : o.mon === DEER ? [0.25, 0.15, 0.08] : fur;
   for (const k of [-1, 1]) {
     const swing = Math.sin(T * 3 + k) * 0.12;
     P('cyl', B, k * 0.09, -0.245, 0, legW, 0.17, legW, o.mon === 4 && k < 0 ? metal : legCol, 0, Q.x(swing));
-    P('ball', B, k * 0.09, -0.34, -0.03 - swing * 0.1, legW + 0.02, 0.075, 0.15, o.mon === 6 ? wood : o.mon === 1 ? darkMetal : fur);
+    P('ball', B, k * 0.09, -0.34, -0.03 - swing * 0.1, legW + 0.02, 0.075, 0.15, footCol);
+    if (o.mon === ELF) { P('cone', B, k * 0.09, -0.3, -0.125 - swing * 0.1, 0.045, 0.1, 0.045, footCol, 0.1, Q.x(-0.75)); P('ball', B, k * 0.09, -0.255, -0.158 - swing * 0.1, 0.034, 0.034, 0.034, cGold, 0.7); }
   }
   for (let i = 0; i < 9; i++) {
     const t = i / 8, sz = 0.075 - t * 0.022;
@@ -1072,27 +1217,39 @@ function drawCat(o) {
   }
 
   /* лапы и оружие */
-  const armL = o.mon === 4 ? metal : o.mon === 6 ? [0.72, 0.1, 0.1] : fur;
-  const armR = o.mon === 6 ? [0.72, 0.1, 0.1] : fur;
+  const sweater = (o.acc | 0) & 16 ? [0.16, 0.34, 0.78] : null;
+  const sleeve = sweater || (o.mon === 6 ? [0.72, 0.1, 0.1] : o.mon === SANTA ? [0.85, 0.07, 0.09] : o.mon === ELF ? [0.12, 0.5, 0.17] : o.mon === FISH ? [0.96, 0.96, 0.93] : null);
+  const armL = sleeve || (o.mon === 4 ? metal : fur);
+  const armR = sleeve || fur;
+  const thick = i => (o.mon === 3 ? 0.095 : o.mon === TANK ? 0.12 : o.mon === SHOCK2 ? (i ? 0.165 : 0.085) : o.mon === SCARY ? 0.045 : o.mon === FISH ? 0.095 : 0.07);
   for (const i of [0, 1]) {
     const k = i ? 1 : -1, F0 = hands[i];
     /* у Танка лапищи побольше */
     const F = o.mon === TANK ? M4.mul(M4.create(), F0, M4.trs(M4.create(), [0, 0, 0], Q.id(), 1.4, 1.4, 1.4)) : F0;
     const sh = V.add(bp, Q.rot(yq, [k * (o.mon === TANK ? 0.235 : 0.165) * s, 0.11 * s, 0]));
     const end = V.add(o.hands[i].p, Q.rot(o.hands[i].q, [0, 0, 0.04 * s]));
-    GFX.seg(sh, end, (o.mon === 3 ? 0.095 : o.mon === TANK ? 0.12 : 0.07) * s, i ? armR : armL, 0, pre);
+    GFX.seg(sh, end, thick(i) * s, i ? armR : armL, 0, pre);
+    if (o.mon === SHOCK2 && i === 1) for (let n = 0; n < 4; n++) {
+      /* медные витки и бицепс на накачанной лапе */
+      const at = V.lerp(sh, end, 0.3 + n * 0.19), along = upTo(V.sub(end, sh));
+      GFX.part('cyl', pre, at[0], at[1], at[2], 0.215 * s, 0.032 * s, 0.215 * s, cCopper, 0.35, along);
+      if (n === 1) GFX.part('ball', pre, at[0], at[1] + 0.03 * s, at[2], 0.24 * s, 0.22 * s, 0.24 * s, fur);
+    }
+    if (o.mon === SANTA) { const at = V.lerp(sh, end, 0.82); GFX.part('cyl', pre, at[0], at[1], at[2], 0.105 * s, 0.045 * s, 0.105 * s, cWhite, 0.25, upTo(V.sub(end, sh))); }
     if (o.mon === TANK) {
       /* бицепс */
       const m = V.lerp(sh, end, 0.45);
       P('ball', pre, m[0], m[1], m[2], 0.18 * s, 0.18 * s, 0.18 * s, fur);
     }
-    if (i === 1 && (kind === 'axe' || kind === 'hook' || kind === 'drill')) continue;
-    const paw = i ? armR : armL, c = o.mon === 6 ? fur : paw;
+    if (i === 1 && (kind === 'axe' || kind === 'hook' || kind === 'drill' || kind === 'santa' || kind === 'zap2')) continue;
+    const paw = i ? armR : armL, c = sleeve ? fur : paw;
     const metalPaw = o.mon === 1 || (o.mon === 4 && i === 0);
     P(metalPaw ? 'cube' : 'ball', F, 0, 0, 0, 0.11, 0.095, 0.12, metalPaw ? darkMetal : c);
     for (let t = -1; t <= 1; t++) {
       P('ball', F, t * 0.036, t ? 0.004 : 0.012, t ? -0.054 : -0.064, 0.044, 0.044, 0.044, o.mon === 0 || o.mon === 2 ? mine : c);
-      P('cone', F, t * 0.039, t ? -0.002 : 0.006, t ? -0.092 : -0.104, 0.017, 0.048, 0.017, white, 0.35, Q.x(-Math.PI / 2));
+      /* у Страшного кота когти длинные */
+      if (o.mon === SCARY) P('cone', F, t * 0.042, t ? -0.004 : 0.004, -0.13, 0.019, 0.14, 0.019, [0.85, 0.86, 0.92], 0.55, Q.x(-Math.PI / 2 - 0.2));
+      else P('cone', F, t * 0.039, t ? -0.002 : 0.006, t ? -0.092 : -0.104, 0.017, 0.048, 0.017, white, 0.35, Q.x(-Math.PI / 2));
     }
     P('ball', F, 0, -0.045, -0.008, 0.062, 0.022, 0.064, pink, 0.2);
   }
@@ -1115,6 +1272,7 @@ function drawCat(o) {
     for (const y of [-0.12, 0.12]) P('cube', R, 0, y * e, -0.42 * e, 0.152 * e, 0.035 * e, 0.152 * e, darkMetal);
   };
   if (kind === 'pick') drawPick(R, o.tier || 0, T);
+  if (kind === 'shovel') drawShovel(R);
   if (kind === 'saw') saw(o.ext || 0);
   if (kind === 'hammer') hammer(1);
   if (kind === 'hybrid') { saw(o.extA || 0); hammer(o.extB || 0); }
@@ -1170,12 +1328,414 @@ function drawCat(o) {
       for (let i = 0; i < 4; i++) P('cube', R, -0.03 + i * 0.02, (Math.random() - 0.5) * 0.07, -0.09 - 0.25 * e + (Math.random() - 0.5) * 0.05, 0.022, 0.008, 0.008, Math.random() < 0.5 ? yellow : [0.5, 1, 1], 1, Q.z((Math.random() - 0.5) * 2));
     }
   }
+  if (kind === 'fish' && (o.ext || 0) > 0.05) {
+    /* рыбка выныривает из лапы */
+    const e = o.ext;
+    drawFish(R, 0.4 + e * 0.9, T, 0, 0.05 * e, -0.06 - 0.2 * e);
+    for (let i = 0; i < 5; i++) { const a = T * 4 + i * 1.3; P('ball', R, Math.cos(a) * 0.14 * e, 0.05 + ((T * 0.9 + i * 0.2) % 1) * 0.22, -0.26 + Math.sin(a) * 0.1, 0.022, 0.022, 0.022, [0.6, 0.85, 1], 0.9); }
+  }
+  if (kind === 'santa') {
+    P('cyl', R, 0, 0, 0.02, 0.12, 0.1, 0.12, cWhite, 0.2, flat);
+    P('ball', R, 0, 0, -0.035, 0.1, 0.095, 0.085, black);
+    if (o.hook) {
+      const from = V.add(o.hands[1].p, Q.rot(o.hands[1].q, [0, 0, -0.06 * s]));
+      const dir = V.norm(V.sub(o.hook, from));
+      drawCaneRope(from, o.hook, s, pre);
+      const tip = M4.frame(o.hook, aimQ(dir), s);
+      drawCane(pre ? M4.mul(M4.create(), pre, tip) : tip, 1.05);
+    } else drawCane(sub(R, [0, 0, -0.08], Q.id()));
+  }
+  if (kind === 'zap2') {
+    /* огромная перчатка с тремя электродами */
+    const e = o.ext || 0, dark = [0.2, 0.22, 0.29];
+    P('cube', R, 0, 0, 0.03, 0.2, 0.18, 0.19, dark);
+    P('cyl', R, 0, 0, -0.085, 0.22, 0.045, 0.22, cCopper, 0.35, flat);
+    P('cyl', R, 0, 0, 0.115, 0.21, 0.035, 0.21, cCopper, 0.35, flat);
+    P('cube', R, 0, 0.096, 0.02, 0.07, 0.022, 0.1, cCyan, 1);
+    for (let i = 0; i < 3; i++) {
+      const a = i * Math.PI * 2 / 3 + Math.PI / 2, x = Math.cos(a) * 0.072, y = Math.sin(a) * 0.072;
+      P('cyl', R, x, y, -0.165 - e * 0.03, 0.03, 0.16, 0.03, [0.75, 0.8, 0.86], 0.2, flat);
+      P('ball', R, x, y, -0.255 - e * 0.06, 0.055, 0.055, 0.055, cCyan, 1);
+    }
+    P('ball', R, 0, 0, -0.16, 0.05 + e * 0.07 + Math.sin(T * 30) * 0.012, 0.05 + e * 0.07, 0.05 + e * 0.07, [0.8, 1, 1], 1);
+    for (let i = 0; i < 4 + e * 8; i++) P('cube', R, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, -0.2 - Math.random() * 0.14, 0.06, 0.008, 0.008, Math.random() < 0.5 ? [1, 0.95, 0.35] : cCyan, 1, Q.z(Math.random() * 3));
+  }
+  if (o.acc) drawAccessories(o, H, B);
+  if (o.scared) drawScared(o, H, B, fur);
   /* клыки перед глазами при укусе (вид от первого лица) */
   if (o.first && kind === 'bite' && o.bite > 0.02) for (let i = 0; i < 6; i++) {
     const x = -0.09 + i * 0.036, y = 0.13 - o.bite * 0.055;
     P('cone', H, x, y, -0.22, 0.028, i % 5 ? 0.045 : 0.07, 0.028, white, 0.6, Q.x(Math.PI));
     P('cone', H, x, -y, -0.22, 0.028, i % 5 ? 0.045 : 0.07, 0.028, white, 0.6);
   }
+}
+
+/* Новые монстры (Фишмен, Шокер 2.0, Страшный кот и три зимних), аксессуары и мелочи */
+const cWhite = [0.96, 0.96, 1], cBlack = [0.04, 0.03, 0.05], cRed = [0.92, 0.08, 0.1], cGold = [1, 0.8, 0.2], cGreen = [0.13, 0.58, 0.24], cCopper = [0.85, 0.48, 0.2], cCyan = [0.2, 1, 1];
+/* поворот, после которого «верх» детали смотрит вдоль d */
+function upTo(d) {
+  const u = V.norm(d);
+  if (u[1] < -0.999) return [1, 0, 0, 0];
+  const q = [u[2], 0, -u[0], 1 + u[1]], l = Math.hypot(...q);
+  return q.map(v => v / l);
+}
+
+/* рыбка Фишмена: нос по -z, x y z: где, k: размер */
+function drawFish(F, k, T, x = 0, y = 0, z = 0) {
+  const P = GFX.part, orange = [1, 0.55, 0.12], fin = [1, 0.34, 0.08], belly = [1, 0.86, 0.45], wag = Math.sin(T * 14) * 0.55;
+  P('ball', F, x, y, z, 0.11 * k, 0.13 * k, 0.25 * k, orange, 0.55);
+  P('ball', F, x, y - 0.026 * k, z - 0.012 * k, 0.092 * k, 0.07 * k, 0.19 * k, belly, 0.6);
+  P('cone', F, x + Math.sin(wag) * 0.05 * k, y, z + 0.155 * k, 0.028 * k, 0.11 * k, 0.14 * k, fin, 0.6, Q.mul(Q.y(wag), Q.x(-Math.PI / 2)));
+  P('cone', F, x, y + 0.078 * k, z + 0.02 * k, 0.018 * k, 0.07 * k, 0.1 * k, fin, 0.6, Q.x(-0.6));
+  for (const s of [-1, 1]) {
+    P('ball', F, x + s * 0.048 * k, y + 0.018 * k, z - 0.07 * k, 0.028 * k, 0.042 * k, 0.042 * k, cWhite, 0.8);
+    P('ball', F, x + s * 0.062 * k, y + 0.018 * k, z - 0.076 * k, 0.012 * k, 0.022 * k, 0.022 * k, cBlack);
+    P('cone', F, x + s * 0.062 * k, y - 0.025 * k, z + 0.01 * k, 0.012 * k, 0.07 * k, 0.05 * k, fin, 0.5, Q.z(-s * 1.9));
+  }
+}
+
+/* леденцовая трость Санты: ручка вперёд, крюк вниз, кончик заострён */
+const CANE = (() => {
+  const pts = [[0, 0, 0.06], [0, 0, -0.27]];
+  for (let i = 1; i <= 7; i++) { const a = i / 7 * Math.PI * 1.08; pts.push([0, -0.095 + Math.cos(a) * 0.095, -0.27 - Math.sin(a) * 0.095]); }
+  return pts;
+})();
+function drawCane(F, k = 1) {
+  let n = 0;
+  for (let i = 0; i + 1 < CANE.length; i++) {
+    const a = CANE[i], b = CANE[i + 1], parts = Math.max(1, Math.round(V.dist(a, b) / 0.047));
+    for (let j = 0; j < parts; j++, n++) GFX.seg(V.mul(V.lerp(a, b, j / parts), k), V.mul(V.lerp(a, b, (j + 1.05) / parts), k), 0.056 * k, n % 2 ? cWhite : cRed, 0.35, F);
+  }
+  const end = CANE[CANE.length - 1], d = V.norm(V.sub(end, CANE[CANE.length - 2]));
+  const tip = V.mul(V.add(end, V.mul(d, 0.05)), k);
+  GFX.part('cone', F, tip[0], tip[1], tip[2], 0.056 * k, 0.11 * k, 0.056 * k, cWhite, 0.5, upTo(d));
+}
+/* трость летит на полосатой верёвке */
+function drawCaneRope(a, b, s, pre) {
+  const d = V.sub(b, a), len = V.len(d);
+  if (len < 0.05) return;
+  const step = 0.11 * s, n = Math.min(60, Math.ceil(len / step));
+  for (let i = 0; i < n; i++) GFX.seg(V.lerp(a, b, i / n), V.lerp(a, b, (i + 1) / n), 0.03 * s, i % 2 ? cWhite : cRed, 0.4, pre);
+}
+
+/* шапка Санты (на голове H) */
+function santaHat(H) {
+  const P = GFX.part;
+  P('cyl', H, 0, 0.115, 0.005, 0.3, 0.06, 0.28, cWhite, 0.2);
+  P('cone', H, 0.025, 0.215, 0.015, 0.25, 0.18, 0.23, cRed, 0.15, Q.z(-0.3));
+  P('cone', H, 0.115, 0.27, 0.025, 0.11, 0.14, 0.1, cRed, 0.15, Q.z(-1.55));
+  P('ball', H, 0.19, 0.265, 0.028, 0.075, 0.075, 0.075, cWhite, 0.4);
+}
+/* эльфийский колпак */
+function elfHat(H) {
+  const P = GFX.part, g = [0.12, 0.5, 0.16];
+  P('cyl', H, 0, 0.108, 0.005, 0.28, 0.05, 0.26, cRed, 0.2);
+  P('cone', H, 0.012, 0.215, 0.015, 0.245, 0.2, 0.225, g, 0.1, Q.z(-0.18));
+  P('cone', H, 0.075, 0.31, 0.02, 0.1, 0.15, 0.09, g, 0.1, Q.z(-1.15));
+  P('ball', H, 0.15, 0.335, 0.022, 0.052, 0.052, 0.052, cGold, 0.7);
+}
+
+/* головы новых монстров */
+function drawNewHead(o, H, fur, K) {
+  const P = GFX.part, T = o.time || 0, m = o.mon;
+  if (m === FISH) {
+    const cloth = [0.96, 0.96, 0.93], hem = [0.55, 0.7, 0.98];
+    P('ball', H, 0, 0, 0, 0.29, 0.27, 0.27, fur);
+    /* скатерть накинута как капюшон */
+    P('ball', H, 0, 0.055, 0.046, 0.37, 0.31, 0.32, cloth);
+    for (const s of [-1, 1]) {
+      P('cone', H, s * 0.105, 0.21, 0.02, 0.1, 0.13, 0.07, cloth, 0, Q.z(-s * 0.3));
+      P('cube', H, s * 0.172, -0.075, 0.035, 0.03, 0.2, 0.17, cloth, 0, Q.z(s * 0.17));
+      P('cube', H, s * 0.19, -0.17, 0.035, 0.034, 0.022, 0.175, hem, 0.2, Q.z(s * 0.17));
+      /* выпученные рыбьи глаза */
+      P('ball', H, s * 0.072, 0.024, -0.122, 0.105, 0.105, 0.08, cWhite, 0.55);
+      P('ball', H, s * 0.072, 0.02, -0.163, 0.036, 0.04, 0.016, cBlack);
+      for (const d of [-1, 1]) P('cube', H, s * 0.135, -0.055 + d * 0.016, -0.11, 0.11, 0.004, 0.004, cWhite, 0.5, Q.z(s * d * 0.2));
+    }
+    for (let i = -3; i <= 3; i++) P('ball', H, i * 0.043, 0.152 - i * i * 0.0065, -0.092 + i * i * 0.004, 0.026, 0.026, 0.026, hem, 0.35);
+    P('ball', H, 0, -0.072, -0.128, 0.092, 0.05, 0.032, [1, 0.45, 0.55], 0.25);
+    P('ball', H, 0, -0.072, -0.144, 0.05, 0.022, 0.012, cBlack);
+  } else if (m === SHOCK2) {
+    const dark = [0.02, 0.02, 0.04];
+    P('ball', H, 0, 0, 0, 0.33, 0.29, 0.3, fur);
+    K.ears(H, fur, 0.135, 0.15);
+    for (const s of [-1, 1]) {
+      P('cube', H, s * 0.072, 0.012, -0.15, 0.095, 0.03, 0.02, cCyan, 1, Q.z(s * 0.42));
+      P('cube', H, s * 0.075, 0.056, -0.146, 0.13, 0.036, 0.036, dark, 0, Q.z(s * 0.55));
+      P('cyl', H, s * 0.175, 0.0, 0.01, 0.085, 0.04, 0.085, cCopper, 0.3, Q.z(Math.PI / 2));
+      P('cyl', H, s * 0.2, 0.0, 0.01, 0.055, 0.02, 0.055, dark, 0, Q.z(Math.PI / 2));
+      P('ball', H, s * 0.213, 0.0, 0.01, 0.034, 0.034, 0.034, cCyan, 1);
+    }
+    /* оскал молнией */
+    for (let i = 0; i < 8; i++) P('cube', H, -0.072 + i * 0.0205, -0.078 + (i % 2) * 0.016, -0.146, 0.028, 0.008, 0.008, cCyan, 1, Q.z(i % 2 ? -0.75 : 0.75));
+    /* молнии-ирокез */
+    for (let i = 0; i < 5; i++) {
+      const h = 0.17 - Math.abs(i - 2) * 0.026 + Math.sin(T * 23 + i * 2) * 0.012;
+      P('cone', H, 0, 0.135 + h * 0.4, -0.08 + i * 0.045, 0.034, h, 0.04, i % 2 ? cCyan : [1, 0.92, 0.2], 1, Q.x(0.2 * (i - 1.4)));
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = T * 7 + i * 2.6, r = 0.2 + 0.04 * Math.sin(T * 31 + i);
+      P('cube', H, Math.cos(a) * r, Math.sin(a * 1.7) * 0.16, Math.sin(a) * r, 0.05, 0.008, 0.008, i % 2 ? cCyan : [1, 1, 0.7], 1, Q.z(a * 3));
+    }
+  } else if (m === SCARY) {
+    P('ball', H, 0, 0, 0, 0.29, 0.27, 0.27, fur);
+    for (const s of [-1, 1]) {
+      P('cone', H, s * 0.105, 0.2, 0.01, 0.085, 0.25, 0.06, fur, 0, Q.z(-s * 0.36));
+      P('cone', H, s * 0.1, 0.18, -0.018, 0.04, 0.14, 0.03, [0.45, 0.02, 0.05], 0.3, Q.z(-s * 0.36));
+    }
+    /* глаза разного размера с крошечными зрачками */
+    P('ball', H, -0.072, 0.028, -0.124, 0.115, 0.125, 0.05, cWhite, 1);
+    P('ball', H, 0.076, 0.016, -0.125, 0.088, 0.092, 0.05, cWhite, 1);
+    P('ball', H, -0.072, 0.022, -0.152, 0.016, 0.02, 0.01, cBlack);
+    P('ball', H, 0.072, 0.014, -0.152, 0.013, 0.016, 0.01, cBlack);
+    /* улыбка до ушей с иглами */
+    P('ball', H, 0, -0.082, -0.11, 0.235, 0.07, 0.07, [0.2, 0, 0.03]);
+    for (let i = 0; i < 11; i++) {
+      const x = -0.095 + i * 0.019, up = Math.abs(x) * 0.22;
+      P('cone', H, x, -0.064 + up, -0.147, 0.013, 0.044, 0.012, cWhite, 0.85, Q.x(Math.PI));
+      if (i < 10) P('cone', H, x + 0.0095, -0.102 + up * 0.6, -0.14, 0.012, 0.034, 0.012, cWhite, 0.85);
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = -0.5 + i * (Math.PI + 1) / 11, x = Math.cos(a) * 0.145, y = Math.sin(a) * 0.13;
+      P('cone', H, x, y, 0.035, 0.035, 0.085, 0.035, fur, 0, Q.z(a - Math.PI / 2));
+    }
+  } else if (m === ELF) {
+    const light = [0.55, 0.88, 0.45];
+    P('ball', H, 0, 0, 0, 0.29, 0.27, 0.27, fur);
+    for (const s of [-1, 1]) {
+      /* длинные эльфийские уши в стороны */
+      P('cone', H, s * 0.19, 0.022, 0.02, 0.075, 0.19, 0.045, light, 0, Q.z(-s * 1.28));
+      P('cone', H, s * 0.18, 0.02, -0.001, 0.04, 0.12, 0.025, [1, 0.6, 0.65], 0.2, Q.z(-s * 1.28));
+      K.eye(H, s, 0.008, -0.128, 0.064, [1, 0.85, 0.2], [0.1, 0.35, 0.1]);
+      P('ball', H, s * 0.095, -0.045, -0.122, 0.045, 0.028, 0.02, [1, 0.5, 0.55], 0.25);
+    }
+    elfHat(H);
+    K.muzzle(H, -0.056, -0.13);
+  } else if (m === DEER) {
+    const bone = [0.93, 0.82, 0.6], light = [0.86, 0.7, 0.5];
+    P('ball', H, 0, 0, 0, 0.3, 0.27, 0.28, fur);
+    K.ears(H, fur, 0.145, 0.105);
+    for (const s of [-1, 1]) {
+      /* ветвистые рога */
+      const seg = (a, b, t) => { GFX.seg([s * a[0], a[1], a[2]], [s * b[0], b[1], b[2]], t, bone, 0.15, H); GFX.part('ball', H, s * b[0], b[1], b[2], t * 1.1, t * 1.1, t * 1.1, bone, 0.15); };
+      seg([0.06, 0.11, 0.02], [0.12, 0.24, 0.025], 0.034);
+      seg([0.12, 0.24, 0.025], [0.2, 0.33, 0.03], 0.03);
+      seg([0.2, 0.33, 0.03], [0.22, 0.43, 0.03], 0.024);
+      seg([0.12, 0.24, 0.025], [0.09, 0.35, 0.02], 0.022);
+      seg([0.2, 0.33, 0.03], [0.3, 0.37, 0.02], 0.022);
+      K.eye(H, s, 0.016, -0.128, 0.062, [0.3, 0.17, 0.08], [0.35, 0.2, 0.1]);
+      P('ball', H, s * 0.078, 0.028, -0.148, 0.016, 0.016, 0.008, cWhite, 1);
+    }
+    P('ball', H, 0, -0.06, -0.12, 0.15, 0.1, 0.085, light);
+    P('ball', H, 0, -0.038, -0.165, 0.062, 0.055, 0.05, [1, 0.1, 0.08], 1);
+    for (const s of [-1, 1]) K.fang(H, s * 0.026, -0.1, -0.148);
+  } else if (m === SANTA) {
+    P('ball', H, 0, 0, 0, 0.3, 0.27, 0.28, fur);
+    for (const s of [-1, 1]) {
+      P('cone', H, s * 0.15, 0.09, 0.02, 0.085, 0.1, 0.06, fur, 0, Q.z(-s * 0.9));
+      K.eye(H, s, 0.02, -0.128, 0.062, [0.45, 0.75, 1], [0.95, 0.95, 1]);
+      P('ball', H, s * 0.096, -0.028, -0.124, 0.042, 0.03, 0.02, [1, 0.45, 0.45], 0.3);
+      P('ball', H, s * 0.046, -0.062, -0.146, 0.092, 0.042, 0.04, cWhite, 0.25);
+    }
+    P('ball', H, 0, -0.038, -0.148, 0.036, 0.03, 0.025, [1, 0.5, 0.55], 0.25);
+    /* борода */
+    for (const [x, y, z, r] of [[0, -0.125, -0.1, 0.17], [-0.085, -0.1, -0.085, 0.12], [0.085, -0.1, -0.085, 0.12], [0, -0.19, -0.078, 0.12], [-0.05, -0.165, -0.09, 0.09], [0.05, -0.165, -0.09, 0.09]]) P('ball', H, x, y, z, r, r * 0.85, r * 0.6, cWhite, 0.2);
+    santaHat(H);
+  }
+}
+
+/* туловища новых монстров */
+function drawNewBody(o, B, fur, light) {
+  const P = GFX.part, T = o.time || 0, m = o.mon;
+  if (m === FISH) {
+    const cloth = [0.96, 0.96, 0.93], hem = [0.55, 0.7, 0.98];
+    P('ball', B, 0, 0.0, 0, 0.3, 0.4, 0.24, fur);
+    P('cone', B, 0, -0.08, 0.008, 0.54, 0.6, 0.45, cloth);
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2;
+      P('ball', B, Math.cos(a) * 0.255, -0.372, Math.sin(a) * 0.212 + 0.008, 0.06, 0.05, 0.06, i % 2 ? cloth : hem, i % 2 ? 0 : 0.3);
+    }
+    /* кухонный узор: квадратики */
+    for (const [x, y] of [[-0.07, -0.19], [0.005, -0.19], [0.08, -0.19], [-0.033, -0.245], [0.042, -0.245]]) P('cube', B, x, y, -0.105 - (-0.19 - y) * 0.36 - 0.035, 0.036, 0.036, 0.012, hem, 0.3, Q.x(0.36));
+    P('cube', B, 0, 0.14, -0.085, 0.17, 0.035, 0.02, hem, 0.2);
+  } else if (m === SHOCK2) {
+    const metal = [0.3, 0.33, 0.4];
+    P('ball', B, 0, 0.02, 0, 0.44, 0.44, 0.31, fur);
+    for (const s of [-1, 1]) {
+      P('ball', B, s * 0.22, 0.13, 0, 0.19, 0.17, 0.19, metal);
+      P('cone', B, s * 0.255, 0.23, 0, 0.05, 0.11, 0.05, cCyan, 1, Q.z(-s * 0.55));
+      P('cube', B, s * 0.085, -0.075, -0.142, 0.012, 0.1, 0.012, cCyan, 1, Q.z(s * 0.55));
+    }
+    P('cube', B, -0.016, 0.09, -0.16, 0.042, 0.12, 0.016, cCyan, 1, Q.z(-0.6));
+    P('cube', B, 0.002, 0.038, -0.166, 0.12, 0.034, 0.016, cCyan, 1, Q.z(0.15));
+    P('cube', B, 0.02, -0.022, -0.162, 0.036, 0.12, 0.016, cCyan, 1, Q.z(-0.6));
+    P('cyl', B, 0, -0.17, 0, 0.34, 0.05, 0.27, cCopper, 0.25);
+    P('cyl', B, 0.0, 0.03, 0.185, 0.11, 0.3, 0.11, metal);
+    for (let i = 0; i < 4; i++) P('cyl', B, 0, -0.08 + i * 0.07, 0.185, 0.13, 0.02, 0.13, cCopper, 0.4);
+    P('ball', B, 0, 0.2, 0.185, 0.07, 0.07, 0.07, cCyan, 1);
+  } else if (m === SCARY) {
+    P('ball', B, 0, 0.0, 0, 0.25, 0.44, 0.2, fur);
+    for (let i = 0; i < 6; i++) {
+      P('cone', B, 0, 0.17 - i * 0.065, 0.11, 0.035, 0.11, 0.04, fur, 0, Q.x(1.15));
+      for (const s of [-1, 1]) P('cone', B, s * 0.12, 0.13 - i * 0.055, 0.01, 0.03, 0.08, 0.03, fur, 0, Q.z(-s * 1.75));
+    }
+    for (let i = 0; i < 3; i++) P('cube', B, 0, 0.06 - i * 0.055, -0.1, 0.13 - i * 0.02, 0.008, 0.008, [0.35, 0.3, 0.4]);
+    /* тёмный дымок вокруг */
+    for (let i = 0; i < 6; i++) {
+      const a = T * 0.9 + i * 1.05, r = 0.25 + 0.04 * Math.sin(T * 2 + i), sz = 0.05 + 0.02 * Math.sin(T * 3 + i * 2);
+      P('ball', B, Math.cos(a) * r, -0.3 + ((T * 0.18 + i * 0.17) % 1) * 0.55, Math.sin(a) * r, sz, sz, sz, [0.14, 0.05, 0.2], 0.45);
+    }
+  } else if (m === ELF) {
+    const tunic = [0.12, 0.5, 0.17];
+    P('ball', B, 0, 0.0, 0, 0.33, 0.4, 0.27, tunic);
+    P('cone', B, 0, -0.1, 0, 0.44, 0.2, 0.36, tunic);
+    P('cyl', B, 0, -0.072, 0, 0.34, 0.048, 0.28, [0.35, 0.2, 0.08]);
+    P('cube', B, 0, -0.072, -0.142, 0.065, 0.055, 0.012, cGold, 0.5);
+    for (let i = 0; i < 9; i++) {
+      const a = i / 9 * Math.PI * 2;
+      P('cone', B, Math.cos(a) * 0.12, 0.15, Math.sin(a) * 0.1, 0.075, 0.09, 0.035, cRed, 0.2, Q.mul(Q.y(Math.PI / 2 - a), Q.x(Math.PI - 0.35)));
+    }
+    for (let i = 0; i < 3; i++) P('ball', B, 0, 0.085 - i * 0.05, -0.136 - (i === 1 ? 0.006 : 0), 0.028, 0.028, 0.02, cGold, 0.6);
+  } else if (m === DEER) {
+    P('ball', B, 0, 0, 0, 0.33, 0.42, 0.27, fur);
+    P('ball', B, 0, -0.03, -0.075, 0.2, 0.28, 0.14, [0.9, 0.78, 0.6]);
+    P('cyl', B, 0, 0.165, 0, 0.23, 0.045, 0.21, cRed, 0.2);
+    for (const [x, z] of [[-0.075, -0.09], [0, -0.112], [0.075, -0.09]]) {
+      P('ball', B, x, 0.128, z, 0.05, 0.05, 0.05, cGold, 0.65);
+      P('cube', B, x, 0.11, z - 0.024, 0.032, 0.006, 0.006, cBlack);
+    }
+    for (const [x, y, z] of [[-0.09, 0.02, 0.13], [0.06, 0.09, 0.128], [0.1, -0.06, 0.12], [-0.02, -0.09, 0.136]]) P('ball', B, x, y, z, 0.05, 0.05, 0.02, cWhite, 0.15);
+  } else if (m === SANTA) {
+    P('ball', B, 0, 0.0, 0, 0.37, 0.43, 0.31, cRed);
+    P('cube', B, 0, 0.0, -0.152, 0.048, 0.34, 0.016, cWhite, 0.2);
+    P('cyl', B, 0, -0.165, 0, 0.33, 0.06, 0.27, cWhite, 0.2);
+    P('cyl', B, 0, -0.075, 0, 0.375, 0.052, 0.315, cBlack);
+    P('cube', B, 0, -0.075, -0.162, 0.075, 0.062, 0.012, cGold, 0.5);
+    P('cube', B, 0, -0.075, -0.17, 0.035, 0.028, 0.008, cBlack);
+  }
+}
+
+/* испуганный кот: шерсть дыбом, огромные глаза, хвост трубой */
+function drawScared(o, H, B, fur) {
+  const P = GFX.part, T = o.time || 0, hair = fur.map(v => v * 0.75 + 0.2);
+  if (!o.first) {
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2, x = Math.cos(a) * 0.17, y = Math.sin(a) * 0.155;
+      P('cone', H, x, y, 0.02, 0.028, 0.09 + (i % 2) * 0.03, 0.028, hair, 0.15, Q.z(a - Math.PI / 2));
+    }
+    for (const s of [-1, 1]) {
+      P('ball', H, s * 0.07, 0.022, -0.158, 0.098, 0.108, 0.04, cWhite, 0.85);
+      P('ball', H, s * 0.07, 0.015 + Math.sin(T * 37 + s) * 0.004, -0.182, 0.022, 0.028, 0.01, cBlack);
+      P('cube', H, s * 0.07, 0.1, -0.15, 0.085, 0.018, 0.02, cBlack, 0, Q.z(-s * 0.4));
+    }
+    P('ball', H, 0, -0.092, -0.152, 0.07, 0.05, 0.02, cBlack);
+    P('gem', H, 0.165, 0.05 - (T % 0.8) * 0.1, -0.11, 0.035, 0.06, 0.035, [0.45, 0.8, 1], 0.9);
+  }
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2, row = i % 2 ? 0.07 : -0.07;
+    P('cone', B, Math.cos(a) * 0.19, row, Math.sin(a) * 0.155, 0.028, 0.1, 0.028, hair, 0.15, upTo([Math.cos(a), 0.25, Math.sin(a)]));
+  }
+  /* хвост трубой */
+  for (let i = 0; i < 8; i++) {
+    const t = i / 7, sz = 0.11 - t * 0.02;
+    P('ball', B, Math.sin(T * 25 + i) * 0.006, -0.1 + t * 0.55, 0.17 + Math.sin(t * 2) * 0.05, sz, sz, sz, fur);
+    for (const s of [-1, 1]) P('cone', B, s * sz * 0.55, -0.1 + t * 0.55, 0.17 + Math.sin(t * 2) * 0.05, 0.022, 0.06, 0.022, hair, 0.15, Q.z(-s * 1.2));
+  }
+}
+
+/* аксессуары из зимнего магазина; номера те же, что в ACCESSORIES */
+function drawAccessories(o, H, B) {
+  const m = o.acc | 0;
+  if (!m) return;
+  const P = GFX.part, T = o.time || 0, has = i => m & (1 << i), ring = (F, y, rx, rz, n, fn) => { for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; fn(Math.cos(a) * rx, y, Math.sin(a) * rz, i, a); } };
+  if (has(4)) {
+    /* уютный свитер со снежинкой */
+    const blue = [0.16, 0.34, 0.78];
+    P('ball', B, 0, 0.0, 0, 0.365, 0.44, 0.305, blue);
+    for (const y of [-0.13, 0.12]) { const f = Math.sqrt(1 - (y / 0.224) ** 2); P('cyl', B, 0, y, 0, 0.372 * f, 0.022, 0.312 * f, cWhite, 0.25); }
+    for (let i = 0; i < 3; i++) P('cube', B, 0, 0.0, -0.155, 0.12, 0.014, 0.006, cWhite, 0.5, Q.z(i * Math.PI / 3));
+    P('cyl', B, 0, 0.19, 0, 0.21, 0.052, 0.19, [0.1, 0.22, 0.52]);
+  }
+  if (has(0)) {
+    P('cyl', B, 0, 0.17, 0, 0.225, 0.026, 0.2, cRed, 0.2);
+    P('ball', B, 0, 0.13, -0.125, 0.07, 0.07, 0.07, cGold, 0.7);
+    P('cube', B, 0, 0.108, -0.158, 0.046, 0.008, 0.008, cBlack);
+  }
+  if (has(1)) {
+    ring(B, 0.18, 0.11, 0.1, 14, (x, y, z, i) => P('ball', B, x, y, z, 0.082, 0.066, 0.082, i % 2 ? cGreen : cRed, 0.15));
+    for (let i = 0; i < 4; i++) P('cube', B, 0.07 + i * 0.007, 0.118 - i * 0.052, -0.14 - i * 0.008, 0.07, 0.05, 0.026, i % 2 ? cGreen : cRed, 0.15);
+    for (const x of [-0.022, 0, 0.022]) P('cube', B, 0.09 + x, -0.075, -0.165, 0.009, 0.035, 0.009, cWhite, 0.3);
+  }
+  if (has(2)) {
+    const pink = [0.95, 0.1, 0.45];
+    for (const s of [-1, 1]) P('cone', B, s * 0.052, 0.14, -0.155, 0.085, 0.085, 0.032, pink, 0.3, Q.z(s * Math.PI / 2));
+    P('ball', B, 0, 0.14, -0.162, 0.034, 0.042, 0.03, [0.6, 0.02, 0.28], 0.2);
+  }
+  if (has(5)) {
+    const sack = [0.55, 0.4, 0.2];
+    P('ball', B, 0.02, 0.02, 0.215, 0.27, 0.3, 0.22, sack);
+    P('cyl', B, 0.02, 0.17, 0.215, 0.11, 0.035, 0.1, cGold, 0.3);
+    for (const [x, y, c, c2] of [[-0.06, 0.22, cRed, cGold], [0.07, 0.235, cGreen, cRed], [0.01, 0.27, [0.3, 0.5, 1], cWhite]]) {
+      P('cube', B, x, y, 0.215, 0.085, 0.085, 0.085, c, 0.15, Q.y(x * 6));
+      P('cube', B, x, y, 0.215, 0.09, 0.09, 0.02, c2, 0.3, Q.y(x * 6));
+    }
+    for (const s of [-1, 1]) P('cube', B, s * 0.11, 0.08, 0.04, 0.025, 0.22, 0.25, sack.map(v => v * 0.7), 0, Q.x(-0.25));
+  }
+  if (has(6)) {
+    const q = Q.x(-0.24 - Math.sin(T * 3) * 0.07), z = has(5) ? 0.31 : 0.19;
+    P('cube', B, 0, -0.08, z, 0.38, 0.48, 0.02, cRed, 0.12, q);
+    P('cube', B, 0, -0.31, z + 0.06, 0.4, 0.055, 0.03, cWhite, 0.3, q);
+    P('cyl', B, 0, 0.17, 0.03, 0.27, 0.05, 0.25, cWhite, 0.25);
+  }
+  if (has(8)) {
+    const ice = [0.66, 0.93, 1], flap = Math.sin(T * 4) * 0.14;
+    for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
+      const x = s * (0.14 + i * 0.085), y = 0.12 + i * 0.045 - i * i * 0.012 + flap * i * 0.06, z = 0.17 + i * 0.012 + Math.abs(flap) * i * 0.02;
+      P('gem', B, x, y, z, 0.07, 0.3 - i * 0.035, 0.028, i % 2 ? ice : cWhite, 0.65, Q.z(-s * (0.55 + i * 0.2 - flap)));
+    }
+  }
+  if (has(7)) {
+    const cols = [[1, 0.15, 0.1], [0.15, 1, 0.3], [0.2, 0.5, 1], [1, 0.85, 0.1], [1, 0.3, 0.9]], blink = i => Math.floor(T * 3 + i * 0.67) % 3 ? 1 : 0.35;
+    for (let i = 0; i < 30; i++) {
+      const t = i / 30, a = t * Math.PI * 7, y = 0.19 - t * 0.41, r = 0.2 * Math.sqrt(Math.max(0.25, 1 - (y / 0.24) ** 2)) + (has(4) ? 0.012 : 0);
+      P('ball', B, Math.cos(a) * r, y, Math.sin(a) * r * 0.85, 0.034, 0.034, 0.034, cols[i % 5], blink(i));
+    }
+    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) P('ball', B, s * 0.07, -0.25 - i * 0.035, -0.05, 0.026, 0.026, 0.026, cols[(i + (s > 0 ? 2 : 0)) % 5], blink(i + s + 2));
+    if (!o.first) ring(H, 0.07, 0.165, 0.152, 14, (x, y, z, i) => P('ball', H, x, y + Math.sin(i * 1.9) * 0.022, z, 0.03, 0.03, 0.03, cols[i % 5], blink(i)));
+  }
+  if (has(3) && !o.first && o.mon !== SANTA && o.mon !== ELF) santaHat(H);
+}
+
+/* маленький эльф-котёнок */
+function drawKitten(p, yaw, T) {
+  const P = GFX.part, F = M4.frame(p, Q.y(yaw), 1), fur = [0.3, 0.68, 0.3], tunic = [0.12, 0.5, 0.17], run = Math.sin(T * 16);
+  for (const s of [-1, 1]) P('cyl', F, s * 0.04, 0.035, run * s * 0.04, 0.032, 0.07, 0.032, fur, 0.2, Q.x(run * s * 0.6));
+  P('ball', F, 0, 0.11, 0, 0.13, 0.12, 0.15, tunic, 0.15);
+  P('cyl', F, 0, 0.11, 0, 0.135, 0.018, 0.155, cRed, 0.25);
+  P('ball', F, 0, 0.21, -0.03, 0.13, 0.115, 0.12, fur, 0.2);
+  for (const s of [-1, 1]) {
+    P('cone', F, s * 0.085, 0.215, -0.02, 0.03, 0.08, 0.02, fur, 0.2, Q.z(-s * 1.2));
+    P('ball', F, s * 0.028, 0.218, -0.088, 0.028, 0.026, 0.012, [1, 0.85, 0.2], 1);
+    P('cone', F, s * 0.075, 0.12 + run * s * 0.02, -0.085, 0.02, 0.07, 0.02, cWhite, 0.5, Q.x(-Math.PI / 2));
+  }
+  P('ball', F, 0, 0.19, -0.092, 0.022, 0.016, 0.012, [1, 0.5, 0.6], 0.4);
+  P('cyl', F, 0, 0.262, -0.025, 0.11, 0.022, 0.1, cRed, 0.25);
+  P('cone', F, 0.008, 0.318, -0.02, 0.095, 0.1, 0.085, tunic, 0.15, Q.z(-0.3));
+  P('ball', F, 0.038, 0.372, -0.02, 0.028, 0.028, 0.028, cGold, 0.8);
+  for (let i = 0; i < 5; i++) { const t = i / 4; P('ball', F, Math.sin(T * 8 + t * 3) * 0.02 * t, 0.1 + t * t * 0.13, 0.08 + t * 0.09, 0.035, 0.035, 0.045, fur, 0.2); }
+}
+
+/* подарок Санты: коробка с бантом; open: крышка отлетает */
+function drawGift(p, T, open = 0, col = cRed) {
+  const P = GFX.part, F = M4.frame(p, Q.y(T * 0.6), 1);
+  P('cube', F, 0, 0.11, 0, 0.22, 0.22, 0.22, col, 0.15);
+  P('cube', F, 0, 0.11, 0, 0.226, 0.226, 0.045, cGold, 0.35);
+  P('cube', F, 0, 0.11, 0, 0.045, 0.226, 0.226, cGold, 0.35);
+  const lid = M4.mul(M4.create(), F, M4.trs(M4.create(), [0, 0.235 + open * 0.35, open * 0.12], Q.x(open * 1.6), 1, 1, 1));
+  P('cube', lid, 0, 0, 0, 0.25, 0.05, 0.25, col.map(v => v * 0.8), 0.15);
+  P('cube', lid, 0, 0.002, 0, 0.256, 0.052, 0.046, cGold, 0.35);
+  for (const s of [-1, 1]) P('cone', lid, s * 0.05, 0.055, 0, 0.075, 0.09, 0.04, cGold, 0.45, Q.z(s * Math.PI / 2));
+  P('ball', lid, 0, 0.055, 0, 0.04, 0.04, 0.04, cGold, 0.45);
 }
 
 /* Панели: рисуются на canvas и висят в 3D-мире */
@@ -1285,7 +1845,7 @@ const Admin = {
 };
 
 /* Игра: состояние, уровни, админка, панели */
-const MAXLV = 200;
+const MAXLV = 260;
 const levelCost = lv => 40 + lv * 10;
 const totalCost = (a, b) => { let s = 0; for (let l = a; l < b; l++) s += levelCost(l); return s; };
 const SPAWN = [0, 0, -0.6];
@@ -1309,7 +1869,7 @@ const G = {
 };
 
 /* ---------- сохранение ---------- */
-G.save = Object.assign({ lv: 1, coins: 0, bag: {}, color: 0, mon: 0, id: null, adminKey: null, bans: [], bagTier: 0, pickTier: 0, kills: 0, records: {} }, Store.load());
+G.save = Object.assign({ lv: 1, coins: 0, bag: {}, color: 0, mon: 0, id: null, adminKey: null, bans: [], bagTier: 0, pickTier: 0, kills: 0, records: {}, flakes: 0, snow: 0, wbag: 0, accOwn: 0, accWear: 0, owned: [] }, Store.load());
 if (!G.save.id) G.save.id = Math.random().toString(36).slice(2, 10);
 if (!G.save.bag || typeof G.save.bag !== 'object') G.save.bag = {};
 if (!Array.isArray(G.save.bans)) G.save.bans = [];
@@ -1318,6 +1878,14 @@ G.save.pickTier = clamp(G.save.pickTier | 0, 0, PICKS.length - 1);
 G.save.kills = Math.max(0, G.save.kills | 0);
 if (!G.save.records || typeof G.save.records !== 'object') G.save.records = {};
 G.term.look = clamp(G.save.mon | 0, 0, MONSTERS.length - 1);
+G.save.flakes = Math.max(0, G.save.flakes | 0);
+G.save.snow = Math.max(0, G.save.snow | 0);
+G.save.wbag = clamp(G.save.wbag | 0, 0, 4);
+G.save.accOwn |= 0; G.save.accWear &= G.save.accOwn;
+if (!Array.isArray(G.save.owned)) G.save.owned = [];
+/* открыт ли монстр: зимние покупаются за снежинки, остальные по уровню */
+const owns = i => MONSTERS[i].price ? G.save.owned.includes(i) : G.save.lv >= MONSTERS[i].lv;
+if (!owns(G.save.mon)) G.save.mon = 0;
 const nameOf = id => { let h = 7; for (const c of String(id)) h = (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0; return 'Кот-' + (1000 + h % 9000); };
 const persist = () => { G.saveDirty = true; };
 const isAdmin = () => Admin.ok;
@@ -1326,7 +1894,9 @@ const myMon = () => G.zone === 'sandbox' && G.sandboxMon >= 0 ? G.sandboxMon : G
 const plural = (n, one, few, many) => { const m = Math.abs(Math.round(n)) % 100, d = m % 10; return m > 10 && m < 20 ? many : d === 1 ? one : d > 1 && d < 5 ? few : many; };
 const bolts = n => fmt(n) + ' ' + plural(n, 'болт', 'болта', 'болтов');
 
-const dirty = (...names) => { for (const n of names) if (G.panels[n]) G.panels[n].dirty = true; };
+/* в зимнем лобби висят такие же рекорды и карточка монстра */
+const TWINS = { records: 'wrecords', terminal: 'wterm' };
+const dirty = (...names) => { for (const n of names) for (const k of [n, TWINS[n]]) if (G.panels[k]) G.panels[k].dirty = true; };
 function toast(text, key) {
   const last = G.toasts[G.toasts.length - 1];
   if (key && last && last.key === key) { last.text = text; last.until = G.time + 3; }
@@ -1368,6 +1938,35 @@ function recordRows() {
   return rows.sort(better).map((r, i) => Object.assign(r, { place: i + 1 }));
 }
 
+function paintRecords(p) {
+  const W = p.cw, rows = recordRows(), shown = rows.slice(0, RECORD_ROWS);
+  if (!shown.some(r => r.me)) shown[RECORD_ROWS - 1] = rows.find(r => r.me);
+  p.base('РЕКОРДЫ');
+  p.text('Кот', 230, 122, 30, '#c9b8ff'); p.text('Уровень', 470, 122, 30, '#c9b8ff'); p.text('Выбито', 650, 122, 30, '#c9b8ff');
+  shown.forEach((r, i) => {
+    const y = 178 + i * 58;
+    p.rect(30, y - 25, W - 60, 50, 14, r.me ? '#1f6f48' : 'rgba(255,255,255,0.07)');
+    p.text(String(r.place), 68, y + 2, 32, r.place === 1 ? '#ffd36b' : '#fff');
+    p.rect(108, y - 15, 30, 30, 8, `rgb(${(FUR_COLORS[r.c] || FUR_COLORS[0]).map(v => Math.round(v * 255))})`, '#fff', 3);
+    p.text(r.name, 158, y + 2, 32, '#fff', 'left', 220);
+    p.text(String(r.lv), 470, y + 2, 36, '#8ff0c0');
+    p.text(fmt(r.kl), 650, y + 2, 36, '#ff9a9a');
+  });
+  if (shown.length < 2) p.text('Зови друзей на сервер!', W / 2, 300, 34, '#ffd36b');
+  p.text('Ты и все, кто играл с тобой на сервере', W / 2, p.ch - 34, 24, '#c9b8ff');
+}
+/* карточка монстра с листалкой: в лобби и в зимнем лобби */
+function paintLook(p, hint) {
+  const sv = G.save, W = p.cw, i = G.term.look, m = MONSTERS[i], open = owns(i);
+  p.base(m.name.toUpperCase());
+  p.text(`${i + 1} из ${MONSTERS.length}  ·  ` + (m.price ? `за ${fmt(m.price)} ❄` : `нужен уровень ${m.lv}`), W / 2, 125, 32, open ? '#8ff0c0' : '#ff9a9a');
+  p.wrap(m.desc, W / 2, 185, W - 130, 32, '#fff');
+  p.text(open ? (sv.mon === i ? 'ЭТО ТЫ' : 'ОТКРЫТ: подойди к подставке') : m.price ? 'Купить: в зимнем домике монстров' : `ЗАКРЫТ: ещё ${m.lv - sv.lv} ур.`, W / 2, 345, 34, '#ffd36b');
+  p.btn('prev', 50, 400, 140, 140, '◀', () => { G.term.look = (i + MONSTERS.length - 1) % MONSTERS.length; dirty('terminal', 'wterm'); }, { size: 56 });
+  p.btn('next', W - 190, 400, 140, 140, '▶', () => { G.term.look = (i + 1) % MONSTERS.length; dirty('terminal', 'wterm'); }, { size: 56 });
+  p.text(hint, W / 2, 434, 26, '#c9b8ff');
+}
+
 /* ---------- уровни и монстры ---------- */
 function buy(n) {
   const sv = G.save, from = sv.lv;
@@ -1385,7 +1984,7 @@ function buy(n) {
 /* из меню монстров не берут: только подойдя к подставке. В лобби нужен уровень */
 function chooseMonster(i) {
   const m = MONSTERS[i];
-  if (G.save.lv < m.lv) { SFX.play('deny'); toast(`${m.name} открывается на ${m.lv} уровне`, 'stand'); return; }
+  if (!owns(i)) { SFX.play('deny'); toast(m.price ? `${m.name}: купи в зимнем домике за ${fmt(m.price)} ❄` : `${m.name} открывается на ${m.lv} уровне`, 'stand'); return; }
   if (G.save.mon === i) return;
   G.save.mon = G.term.look = i; G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0;
   toast('Теперь ты: ' + m.name, 'stand'); SFX.play('join');
@@ -1393,6 +1992,7 @@ function chooseMonster(i) {
 }
 function chooseSandbox(i) {
   if (G.sandboxMon === i) return;
+  if (MONSTERS[i].price && !owns(i)) { SFX.play('deny'); toast(`${MONSTERS[i].name}: сначала купи в зимнем домике (${fmt(MONSTERS[i].price)} ❄)`, 'sandmon'); return; }
   G.sandboxMon = i; G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0; G.biteT = 0;
   toast('Теперь ты: ' + MONSTERS[i].name, 'sandmon'); SFX.play('join');
 }
@@ -1478,14 +2078,7 @@ function makePanels() {
       p.btn('bmax', 80, 372, W - 160, 90, n ? `МАКСИМУМ: +${n}  (${fmt(cm)})` : 'МАКСИМУМ', () => buy('max'), { disabled: !n });
       p.btn('back', W / 2 - 150, 480, 300, 74, 'НАЗАД', () => { G.term.view = 'main'; });
     } else {
-      const i = G.term.look, m = MONSTERS[i], open = sv.lv >= m.lv;
-      p.base(m.name.toUpperCase());
-      p.text(`${i + 1} из ${MONSTERS.length}  ·  нужен уровень ${m.lv}`, W / 2, 125, 32, open ? '#8ff0c0' : '#ff9a9a');
-      p.wrap(m.desc, W / 2, 190, W - 130, 34, '#fff');
-      p.text(open ? (sv.mon === i ? 'ЭТО ТЫ' : 'ОТКРЫТ: подойди к подставке') : `ЗАКРЫТ: ещё ${m.lv - sv.lv} ур.`, W / 2, 345, 36, '#ffd36b');
-      p.btn('prev', 50, 400, 140, 140, '◀', () => { G.term.look = (i + MONSTERS.length - 1) % MONSTERS.length; }, { size: 56 });
-      p.btn('next', W - 190, 400, 140, 140, '▶', () => { G.term.look = (i + 1) % MONSTERS.length; }, { size: 56 });
-      p.text('Он стоит на подставке слева', W / 2, 434, 26, '#c9b8ff');
+      paintLook(p, 'Он стоит на подставке слева');
       p.btn('back', 215, 478, W - 430, 62, 'НАЗАД', () => { G.term.view = 'main'; });
     }
   }, [-2.3, 0.96, -5.96], 0);
@@ -1530,12 +2123,13 @@ function makePanels() {
         ['fast', 'БЫСТРЫЙ ФЛАЙ: ' + (A.fast ? 'ВКЛ' : 'ВЫКЛ'), () => { A.fast = !A.fast; G.vel = [0, 0, 0]; }, A.fast],
         ['size', 'РУКИ · ТЕЛО · БЕГ', () => { A.page = 'size'; }],
         ['ban', 'БАН / РАЗБАН', () => { A.page = 'ban'; }],
+        ['flakes', 'СНЕЖИНКИ +1000', () => { G.save.flakes += 1000; persist(); dirty('wflakes', 'wacc', 'wmon'); toast('+1 000 ❄'); }],
         ['close', 'ЗАКРЫТЬ (X)', () => { A.open = false; }]
       ];
-      rows.forEach(([id, label, fn, on], i) => p.btn(id, 50, 105 + i * 96, W - 100, 82, label, fn, { active: on }));
+      rows.forEach(([id, label, fn, on], i) => p.btn(id, 50, 102 + i * 84, W - 100, 74, label, fn, { active: on }));
     } else if (A.page === 'give') {
       p.base('ЧТО ВЫДАТЬ?');
-      CRYSTALS.forEach((c, i) => p.btn('c' + i, 30 + (i % 2) * 275, 98 + Math.floor(i / 2) * 58, 265, 50, c.n, () => { A.give = i; }, { size: 26, ring: A.give === i ? '#3dff8b' : null, fill: A.give === i ? '#1f7f4d' : undefined }));
+      CRYSTALS.forEach((c, i) => p.btn('c' + i, 22 + (i % 3) * 188, 96 + Math.floor(i / 3) * 68, 180, 60, c.n, () => { A.give = i; }, { size: 24, ring: A.give === i ? '#3dff8b' : null, fill: A.give === i ? '#1f7f4d' : undefined }));
       p.btn('all', 30, 510, W - 60, 50, 'ВСЕ КРИСТАЛЛЫ СРАЗУ', () => { A.give = -1; }, { size: 26, ring: A.give < 0 ? '#3dff8b' : null, fill: A.give < 0 ? '#1f7f4d' : undefined });
       p.btn('dupe', 30, 568, 265, 56, 'ДЮП', () => { A.dupe = true; }, { fill: '#1f9d55', active: A.dupe });
       p.btn('stop', 305, 568, 265, 56, 'СТОП', () => { A.dupe = false; }, { fill: '#a52c3c' });
@@ -1614,23 +2208,7 @@ function makePanels() {
       lines.forEach(([t, size, col], i) => p.text(t, p.cw / 2, 12 + step * (i + 0.5), size, col));
     }, pos, yaw);
   };
-  P.records = new Panel('records', 1.9, 1.45, 760, p => {
-    const W = p.cw, rows = recordRows(), shown = rows.slice(0, RECORD_ROWS);
-    if (!shown.some(r => r.me)) shown[RECORD_ROWS - 1] = rows.find(r => r.me);
-    p.base('РЕКОРДЫ');
-    p.text('Кот', 230, 122, 30, '#c9b8ff'); p.text('Уровень', 470, 122, 30, '#c9b8ff'); p.text('Выбито', 650, 122, 30, '#c9b8ff');
-    shown.forEach((r, i) => {
-      const y = 178 + i * 58;
-      p.rect(30, y - 25, W - 60, 50, 14, r.me ? '#1f6f48' : 'rgba(255,255,255,0.07)');
-      p.text(String(r.place), 68, y + 2, 32, r.place === 1 ? '#ffd36b' : '#fff');
-      p.rect(108, y - 15, 30, 30, 8, `rgb(${(FUR_COLORS[r.c] || FUR_COLORS[0]).map(v => Math.round(v * 255))})`, '#fff', 3);
-      p.text(r.name, 158, y + 2, 32, '#fff', 'left', 220);
-      p.text(String(r.lv), 470, y + 2, 36, '#8ff0c0');
-      p.text(fmt(r.kl), 650, y + 2, 36, '#ff9a9a');
-    });
-    if (shown.length < 2) p.text('Зови друзей на сервер!', W / 2, 300, 34, '#ffd36b');
-    p.text('Ты и все, кто играл с тобой на сервере', W / 2, p.ch - 34, 24, '#c9b8ff');
-  }, [-3.7, 1.33, 5.96], Math.PI);
+  P.records = new Panel('records', 1.9, 1.45, 760, paintRecords, [-3.7, 1.33, 5.96], Math.PI);
 
   sign('title', 2.4, 0.55, [['BLACK CAT MINES', 66, '#ffd36b']], [-2.3, 2.3, -5.97], 0);
   sign('portal', 1.3, 0.34, [['ПЕСОЧНИЦА', 56, '#d7a8ff']], [-5.96, 2.45, PORTAL.z], Math.PI / 2);
@@ -1638,8 +2216,12 @@ function makePanels() {
   sign('exit', 1.3, 0.34, [['В ЛОББИ', 60, '#d7a8ff']], [ARENA.x, 2.5, 8.9], Math.PI);
   sign('mirror', 1.4, 0.3, [['ЗЕРКАЛО', 50, '#c9b8ff']], [2.2, 2.75, -5.97], 0);
   sign('mine', 2.2, 0.55, [['ШАХТА ▼', 70, '#8ff0c0'], ['копай киркой · сдавай в машину', 32, '#fff']], [0, 3.45, 5.96], Math.PI);
-  sign('help', 1.9, 1.45, [['УПРАВЛЕНИЕ', 40, '#ffd36b'], ['Отталкивайся руками от пола', 30], ['Левый стик: ходить · правый: поворот', 28], ['Курок: способность · Грип: взять', 30], ['Щёлкни правым стиком: кирка', 30], ['X: админка · Y: вернуться в лобби', 30], ['A / B: Полужесть · A: крюк и Танк', 30], ['Монстра надевают у подставки', 30, '#8ff0c0'], ['Фиолетовый портал: песочница', 30, '#d7a8ff'], ['Там грипом можно хватать котов', 30, '#d7a8ff']], [3.7, 1.33, 5.96], Math.PI);
-  sign('deep', 2.4, 0.75, [['Редкие кристаллы внизу', 46, '#ffd36b'], ['по ступенькам в стволе', 34, '#fff'], ['Осторожно: там монстры!', 38, '#ff8a8a']], [0, 4, 10.03], 0);
+  sign('help', 1.9, 1.45, [['УПРАВЛЕНИЕ', 40, '#ffd36b'], ['Отталкивайся руками от пола', 30], ['Левый стик: ходить · правый: поворот', 28], ['Курок: способность · Грип: взять', 30], ['Щёлкни правым стиком: кирка', 30], ['X: админка · Y: вернуться в лобби', 30], ['A / B: умения котов', 30], ['Монстра надевают у подставки', 30, '#8ff0c0'], ['Фиолетовый портал: песочница', 30, '#d7a8ff'], ['Там грипом можно хватать котов', 30, '#d7a8ff'], ['Синий портал: зима ❄', 30, '#8fd0ff']], [3.7, 1.33, 5.96], Math.PI);
+  sign('deep', 2.4, 0.75, [['Нижняя шахта: с 20 уровня', 44, '#ffd36b'], ['по ступенькам, тоннель и река', 34, '#fff'], ['Рубиновая: с 100 уровня', 38, '#ff9a4a']], [0, 4, 10.03], 0);
+  sign('gate1', 2.0, 0.55, [['НИЖНЯЯ ШАХТА', 50, '#8fd0ff'], ['вход с 20 уровня', 34, '#fff']], [0, -2.6, 24.98], Math.PI);
+  sign('river', 2.0, 0.55, [['РЕКА', 50, '#8fd0ff'], ['плыви на тот берег', 34, '#fff']], [0, -2.45, 43.98], Math.PI);
+  sign('gate2', 2.2, 0.55, [['РУБИНОВАЯ ШАХТА', 50, '#ff9a4a'], ['только с 100 уровня', 34, '#fff']], [0, -2.45, 63.98], Math.PI);
+  sign('winter', 1.0, 0.34, [['ЗИМА ❄', 56, '#8fd0ff']], [-5.96, 2.45, WPORTAL.z], Math.PI / 2);
 }
 
 function key(k) {
@@ -1678,17 +2260,18 @@ function followAdminPanel() {
   P.q = Q.mul(Q.y(G.rig.yaw + L.yaw), Q.x(-0.12));
 }
 
-/* Монстры нижней шахты. Бродят у своих углов, гонятся за тем, кто спустился, и выбивают.
+/* Монстры нижней шахты (за рекой). Бродят у своих углов, гонятся за тем, кто дошёл, и выбивают.
    Их бьют киркой (чем лучше кирка, тем быстрее) или оружием монстра. У каждого игрока они свои. */
 const DEEP_Y = -6, WIND = 0.8;
-const STAIRS = { x: 0, z: 19, r: 3.35 };
+/* две скалы посреди зала: их обходят по кругу */
+const PILLARS = [[-4, 53, 1.1], [4, 57, 1.1]];
 /* mid: высота середины туловища, reach: с какого расстояния замахивается */
 const BEAST_KINDS = {
   rock: { name: 'Камнеед', hp: 8, speed: 0.75, s: 1, r: 0.34, mid: 0.52, reach: 0.9, drop: 5, c: [0.4, 0.36, 0.5] },
   spider: { name: 'Паук', hp: 3, speed: 1.15, s: 0.85, r: 0.27, mid: 0.25, reach: 0.72, drop: 3, c: [0.26, 0.1, 0.4] },
   gloom: { name: 'Мрак', hp: 5, speed: 0.95, s: 0.9, r: 0.28, mid: 0.7, reach: 0.75, drop: 4, c: [0.2, 0.09, 0.34] }
 };
-const LAIRS = [['rock', -6, 13], ['spider', 6, 13.5], ['gloom', -6, 25.5], ['spider', 5.5, 25], ['rock', 0, 26.5]];
+const LAIRS = [['rock', -6, 49], ['spider', 6, 50], ['gloom', -6, 60], ['spider', 5.5, 61], ['rock', 0, 57]];
 
 function makeBeasts() {
   G.beasts = LAIRS.map(([kind, x, z], i) => {
@@ -1712,22 +2295,23 @@ function syncBeast(b) {
 /* после того как выбили игрока, все расходятся по своим углам */
 function calmBeasts() { for (const b of G.beasts) if (G.time > b.deadUntil) resetBeast(b, b.lair); }
 
-/* шаг к точке в обход лестницы посередине */
+/* шаг к точке в обход скал */
 function walkBeast(b, tx, tz, step) {
   let dx = tx - b.pos[0], dz = tz - b.pos[2];
   const d = Math.hypot(dx, dz);
   if (d < 1e-3) return;
   dx /= d; dz /= d; step = Math.min(step, d);
   let x = b.pos[0] + dx * step, z = b.pos[2] + dz * step;
-  if (Math.hypot(x - STAIRS.x, z - STAIRS.z) < STAIRS.r) {
+  for (const [sx, sz, sr] of PILLARS) {
+    if (Math.hypot(x - sx, z - sz) >= sr) continue;
     /* скользим по кругу в ту сторону, где ближе */
-    const px = b.pos[0] - STAIRS.x, pz = b.pos[2] - STAIRS.z, pr = Math.hypot(px, pz) || 1;
+    const px = b.pos[0] - sx, pz = b.pos[2] - sz, pr = Math.hypot(px, pz) || 1;
     const side = px * dz - pz * dx >= 0 ? 1 : -1;
     const ox = px - pz / pr * side * step, oz = pz + px / pr * side * step, len = Math.hypot(ox, oz) || 1;
-    const f = Math.max(STAIRS.r, len) / len;
-    x = STAIRS.x + ox * f; z = STAIRS.z + oz * f;
+    const f = Math.max(sr, len) / len;
+    x = sx + ox * f; z = sz + oz * f;
   }
-  b.pos = [clamp(x, -8.4, 8.4), DEEP_Y, clamp(z, 10.6, 27.4)];
+  b.pos = [clamp(x, -8.4, 8.4), DEEP_Y, clamp(z, 45.2, 63.2)];
 }
 
 function updateBeast(b, dt) {
@@ -1740,10 +2324,11 @@ function updateBeast(b, dt) {
     resetBeast(b, [x, z]);
   }
   const dx = me[0] - b.pos[0], dz = me[2] - b.pos[2], dist = Math.hypot(dx, dz);
-  /* замечает только того, кто внизу и без защиты после возрождения */
-  const here = G.zone === 'main' && me[1] < -4.2 && me[2] > 10 && G.time >= G.status.safeUntil;
-  if (G.time >= b.fallenUntil) {
-    const slow = G.time < b.weakUntil ? 0.25 : 1;
+  /* замечает только того, кто дошёл в нижнюю шахту и без защиты после возрождения */
+  const here = G.zone === 'main' && me[1] < -4.2 && me[2] > 44.5 && me[2] < 64 && G.time >= G.status.safeUntil;
+  /* зачарованный рыбкой стоит и ничего не видит */
+  if (G.time >= b.fallenUntil && !(G.time < b.hypnoUntil)) {
+    const slow = (G.time < b.weakUntil ? 0.25 : 1) * pace(b);
     if (b.state === 'wind') {
       b.wind -= dt;
       if (b.wind <= 0) {
@@ -1758,7 +2343,7 @@ function updateBeast(b, dt) {
     } else {
       b.state = 'roam';
       if (!b.goal || Math.hypot(b.goal[0] - b.pos[0], b.goal[1] - b.pos[2]) < 0.2)
-        b.goal = [clamp(b.lair[0] + (Math.random() - 0.5) * 4, -8.3, 8.3), clamp(b.lair[1] + (Math.random() - 0.5) * 4, 10.7, 27.3)];
+        b.goal = [clamp(b.lair[0] + (Math.random() - 0.5) * 4, -8.3, 8.3), clamp(b.lair[1] + (Math.random() - 0.5) * 4, 45.3, 63.1)];
       b.yaw = Math.atan2(b.pos[0] - b.goal[0], b.pos[2] - b.goal[1]);
       walkBeast(b, b.goal[0], b.goal[1], k.speed * 0.4 * slow * dt);
     }
@@ -1784,10 +2369,11 @@ function hitBeast(b, dmg) {
   SFX.play('hit'); syncBeast(b); spark(bodyOf(b), k.c, 8, 2);
   if (b.hp > 0) return;
   b.deadUntil = G.time + 30; b.down = true;
+  b.hypnoUntil = b.sleepUntil = b.slowUntil = b.scaredUntil = b.openingUntil = b.clawUntil = 0;
   burst(bodyOf(b), k.c); SFX.play('poof'); SFX.play('crack');
   /* из выбитого сыплются дорогие кристаллы, чем дороже, тем реже */
   for (let i = 0; i < k.drop; i++)
-    spawnItem(7 + Math.floor(Math.random() ** 1.7 * 7), bodyOf(b), [(Math.random() - 0.5) * 2, 1.5 + Math.random() * 1.5, (Math.random() - 0.5) * 2]);
+    spawnItem(10 + Math.floor(Math.random() ** 1.7 * 5), bodyOf(b), [(Math.random() - 0.5) * 2, 1.5 + Math.random() * 1.5, (Math.random() - 0.5) * 2]);
   toast(k.name + ' выбит! Забирай кристаллы', 'beast');
 }
 /* оружие монстра и шокер действуют и на них */
@@ -1869,7 +2455,7 @@ function drawBeast(b) {
 }
 
 /* Особые умения: хватать котов в песочнице, надувать и лопать (Танк), крюк на цепи (Крюк) */
-const HOOK_RANGE = 6, HOOK_SPEED = 15, POP_TIME = 3, HOLD_MAX = 10;
+const HOOK_RANGE = 6, CANE_RANGE = 5, HOOK_SPEED = 15, POP_TIME = 3, HOLD_MAX = 10;
 
 Object.assign(G, {
   /* кого держу, кого надуваю, где мой крюк, кто держит или тащит меня */
@@ -1948,7 +2534,7 @@ function release(throwIt) {
    На телефоне первое нажатие берёт, второе бросает */
 function grabUpdate() {
   for (const h of [0, 1]) if (!down(h, 'grip')) G.gripUsed[h] = false;
-  const can = G.zone === 'sandbox' && G.time >= G.status.fallenUntil && !G.heldBy;
+  const can = G.zone === 'sandbox' && !helpless() && !G.heldBy;
   if (G.grab && (!can || !alive(G.grab.t))) release(false);
   if (!can) return;
   if (G.grab) {
@@ -2038,10 +2624,10 @@ function puffMatrix(c, f) {
 /* ---------- Крюк: летит недалеко, цепляет и тащит к тебе ---------- */
 function fireHook() {
   const H = G.hook;
-  if (H.phase !== 'idle' || G.time < H.cool || G.pick) return;
+  if (H.phase !== 'idle' || G.time < H.cool || G.pick || G.shovel) return;
   const fwd = Q.rot(isVR() ? handQ(1) : headQ(), [0, 0, -1]);
   const origin = V.add(handWorld(1), V.mul(fwd, 0.2 * G.admin.body));
-  const range = HOOK_RANGE * Math.max(1, G.admin.arm);
+  const range = (MONSTERS[myMon()].w === 'santa' ? CANE_RANGE : HOOK_RANGE) * Math.max(1, G.admin.arm);
   let dir = isVR() ? fwd : V.norm(V.sub(V.add(headWorld(), V.mul(fwd, 4)), origin));
   /* помощь в прицеле: коты маленькие, а с телефона и подавно */
   let best = null, cos = Math.cos(isVR() ? 0.2 : 0.3);
@@ -2058,7 +2644,8 @@ function fireHook() {
 function updateHook(dt) {
   const H = G.hook;
   if (H.phase === 'idle') return;
-  if (G.pick || MONSTERS[myMon()].w !== 'hook' || G.time < G.status.fallenUntil) { dropHook(); return; }
+  const w = MONSTERS[myMon()].w;
+  if (G.pick || G.shovel || (w !== 'hook' && w !== 'santa') || helpless()) { dropHook(); return; }
   const s = G.admin.body;
   if (H.phase === 'out') {
     const step = HOOK_SPEED * dt, next = V.add(H.p, V.mul(H.d, step));
@@ -2140,9 +2727,908 @@ function dragged(dt) {
 }
 /* при переходе в другое место всё отпускаем */
 function dropAll() {
-  release(false); dropHook();
+  release(false); dropHook(); magicReset();
   for (const p of G.pops) p.t.puff = 0;
   G.pops = []; G.heldBy = G.pulled = null;
+}
+
+/* Умения новых монстров и эффекты: рыбка, шипение, молнии, эльфы, взгляд оленя, трость и подарки */
+const FISH_RANGE = 5, HYPNO_TIME = 6, FISH_COOL = 9, FISH_SHOW = 1.6;
+const SCARE_AURA = 1.6, SCARE_HISS = 3.2, SCARE_TIME = 6, SCARE_COOL = 4;
+const ZAP_RANGE = 2.4, ZAP_STAGES = [[1, 'fall'], [2.5, 'weak'], [5, 'ko']];
+const ELF_RANGE = 12, ELF_COOL = 5, KITTEN_SPEED = 3.4, SCRATCH_TIME = 3;
+const VISION_TIME = 5, VISION_COOL = 8;
+const GIFT_COOL = 3, GIFT_LIFE = 30, SLEEP_TIME = 5, SLOW_TIME = 8;
+
+Object.assign(G, {
+  took: [false, false], fishCool: 0, fishUntil: 0, fishCast: 0, hypno: null, hissCool: 0, hissUntil: 0, hissCast: 0,
+  zaps: new Map(), kittens: [], elfCool: 0, visionUntil: 0, visionCool: 0, gifts: [], giftCool: 0, giftSeq: 0, scratchUntil: 0, veilAt: 0
+});
+Object.assign(G.status, { slowUntil: 0, scaredUntil: 0, sleepUntil: 0 });
+
+/* не слушается управление: лежишь, спишь или смотришь на рыбку */
+const helpless = () => G.time < G.status.fallenUntil || !!G.hypno;
+/* замедление: у игрока G.status, у бота или монстра сам объект */
+const pace = t => (G.time < (t.slowUntil || 0) ? 0.7 : 1) * (G.time < (t.scaredUntil || 0) ? 0.8 : 1);
+const here = t => zoneAt(t.head.p) === G.zone;
+const nearby = (range, from) => targets().filter(t => here(t) && V.dist(bodyOf(t), from) < range && !(G.grab && G.grab.t === t));
+const round2 = a => a.map(v => Math.round(v * 100) / 100);
+const isLocal = t => t.bot || t.beast;
+
+/* ---------- Фишмен ---------- */
+function castFish() {
+  if (G.time < G.fishCool) { toast(`Рыбка отдыхает: ${Math.ceil(G.fishCool - G.time)} с`, 'fish'); return; }
+  G.fishCool = G.time + FISH_COOL; G.fishUntil = G.time + FISH_SHOW; G.fishCast++;
+  SFX.play('bubble');
+  const list = nearby(FISH_RANGE, headWorld());
+  for (const t of list) if (isLocal(t)) { t.hypnoUntil = G.time + HYPNO_TIME; t.hypnoAt = G.time; }
+  toast(list.length ? `Рыбка зачаровала: ${list.length}. Подойди и выбей!` : 'Рыбка! Но рядом никого', 'fish');
+}
+/* зачарованного можно выбить: коснись лапой или нажми курок вплотную */
+function fishKill() {
+  if (helpless()) return;
+  const s = G.admin.body, trigger = down(0, 'trigger') || down(1, 'trigger'), head = headWorld();
+  for (const t of targets()) {
+    const mine = isLocal(t) ? G.time < t.hypnoUntil && G.time - t.hypnoAt > 0.6 : t.hy === G.save.id && G.time - t.hyAt > 0.6;
+    if (!mine || (G.hitCool[t.id] || 0) > G.time) continue;
+    const touch = isVR() && [0, 1].some(h => V.dist(handWorld(h), bodyOf(t)) < 0.22 * s + (t.r || 0.2 * t.s));
+    if (touch || (trigger && V.dist(bodyOf(t), head) < 1.8 * Math.max(1, s))) { G.hitCool[t.id] = G.time + 2.5; t.hypnoUntil = 0; SFX.play('splash'); hitTarget(t, 'ko', 99); }
+  }
+}
+function hypnotize(by) {
+  if (G.time < G.status.safeUntil || G.hypno) return;
+  G.hypno = { by, at: G.time, until: G.time + HYPNO_TIME };
+  release(false); dropHook(); G.snowGame = null; G.admin.open = false;
+  SFX.play('bubble'); toast('Рыбка зачаровала тебя!', 'fish');
+}
+
+/* ---------- Страшный кот ---------- */
+function doHiss() {
+  if (G.time < G.hissCool) return;
+  G.hissCool = G.time + SCARE_COOL; G.hissUntil = G.time + 0.9; G.hissCast++;
+  SFX.play('hiss');
+  const list = nearby(SCARE_HISS, headWorld());
+  for (const t of list) if (isLocal(t)) t.scaredUntil = G.time + SCARE_TIME;
+  toast(list.length ? `Шшш! Напуганы: ${list.length}` : 'Шшш! Рядом никого', 'hiss');
+}
+function scare(sec) {
+  const S = G.status;
+  if (G.time < S.safeUntil) return;
+  if (G.time > S.scaredUntil) { SFX.play('meow'); toast('Шерсть дыбом! Ты напуган и идёшь медленнее', 'scared'); }
+  S.scaredUntil = Math.max(S.scaredUntil, G.time + sec);
+}
+/* кто стоит совсем рядом со Страшным котом, пугается сам */
+function auras() {
+  const me = headWorld();
+  if (MONSTERS[myMon()].w === 'scare' && !G.pick && !G.shovel)
+    for (const t of targets()) if (isLocal(t) && V.dist(bodyOf(t), me) < SCARE_AURA) t.scaredUntil = Math.max(t.scaredUntil || 0, G.time + 1.2);
+  for (const p of G.players.values()) if (p.mon === SCARY && !p.pick && V.dist(p.head.p, me) < SCARE_AURA) scare(1.2);
+}
+
+/* ---------- Шокер 2.0: бьёт всех вокруг, за 5 секунд выбивает ---------- */
+const zapOrigin = () => isVR() ? handWorld(1) : V.add(headWorld(), Q.rot(headQ(), [0.25, -0.2, -0.5]));
+function zapUpdate(dt) {
+  const on = MONSTERS[myMon()].w === 'zap2' && !G.pick && !G.shovel && !helpless() && G.ext > 0.6;
+  const hit = on ? nearby(ZAP_RANGE * Math.max(1, G.admin.arm), zapOrigin()) : [];
+  for (const t of hit) {
+    if ((G.hitCool[t.id] || 0) > G.time) continue;
+    let z = G.zaps.get(t.id);
+    if (!z) G.zaps.set(t.id, z = { t: 0, stage: 0, miss: 0 });
+    z.target = t; z.t += dt; z.miss = 0;
+    const st = ZAP_STAGES[z.stage];
+    if (!st || z.t < st[0]) continue;
+    z.stage++; hitTarget(t, st[1], 99);
+    if (st[1] === 'ko') { G.hitCool[t.id] = G.time + 3; G.zaps.delete(t.id); }
+  }
+  for (const [id, z] of G.zaps) if (!hit.includes(z.target) && (z.miss += dt) > 0.4) G.zaps.delete(id);
+}
+/* ломаная молния из кубиков */
+function bolt(a, b) {
+  let prev = a;
+  for (let i = 1; i <= 6; i++) {
+    const p = V.lerp(a, b, i / 6);
+    if (i < 6) for (let k = 0; k < 3; k++) p[k] += (Math.random() - 0.5) * 0.16;
+    GFX.seg(prev, p, 0.022, i % 2 ? cCyan : [1, 1, 0.75], 1);
+    prev = p;
+  }
+}
+
+/* ---------- Эльф кот: три эльфика бегут к ближайшему и царапают ---------- */
+function sendElves() {
+  if (G.time < G.elfCool || G.kittens.length) return;
+  const me = headWorld(), list = nearby(ELF_RANGE, me).filter(t => (G.hitCool[t.id] || 0) <= G.time);
+  if (!list.length) { SFX.play('deny'); toast('Эльфикам не к кому бежать', 'elf'); return; }
+  const t = list.reduce((a, b) => V.dist(bodyOf(b), me) < V.dist(bodyOf(a), me) ? b : a);
+  G.elfCool = G.time + ELF_COOL;
+  const feet = [me[0], me[1] - EYE * G.admin.body, me[2]];
+  const f = V.norm([t.head.p[0] - me[0], 0, t.head.p[2] - me[2]]), r = [-f[2], 0, f[0]];
+  G.kittens = [-1, 0, 1].map(k => ({ p: V.add(feet, V.add(V.mul(r, k * 0.35), V.mul(f, 0.5 - Math.abs(k) * 0.15))), t, k, born: G.time, yaw: Math.atan2(-f[0], -f[2]), done: 0 }));
+  SFX.play('meow'); toast('Эльфики, вперёд!', 'elf');
+}
+function updateKittens(dt) {
+  for (const c of G.kittens) {
+    if (c.done) continue;
+    const t = c.t;
+    if (!alive(t) || G.time - c.born > 8) { c.done = G.time; continue; }
+    const goal = bodyOf(t), dx = goal[0] - c.p[0], dz = goal[2] - c.p[2], d = Math.hypot(dx, dz) || 1;
+    const side = c.k * Math.min(0.5, d * 0.25), tx = dx - dz / d * side, tz = dz + dx / d * side, l = Math.hypot(tx, tz) || 1;
+    const step = Math.min(d, KITTEN_SPEED * dt), x = c.p[0] + tx / l * step, z = c.p[2] + tz / l * step;
+    const g = World.groundAt(x, z, c.p[1] + 0.45);
+    c.p = [x, isFinite(g) ? approach(c.p[1], g, 5 * dt) : c.p[1], z];
+    c.yaw = Math.atan2(-tx, -tz);
+    if (Math.hypot(goal[0] - x, goal[2] - z) < 0.42) scratch(c);
+  }
+  G.kittens = G.kittens.filter(c => { const keep = !c.done || G.time - c.done < 0.7; if (!keep) spark([c.p[0], c.p[1] + 0.2, c.p[2]], [0.3, 0.9, 0.35], 10, 1.6); return keep; });
+}
+function scratch(c) {
+  const t = c.t, b = bodyOf(t);
+  c.done = G.time;
+  for (let i = -1; i <= 1; i++) spark(V.add(b, [i * 0.07, 0.05, 0]), [1, 0.08, 0.08], 4, 1.4);
+  SFX.play('slash');
+  if (G.time - (t.scratchedAt || -9) < 1) return;
+  t.scratchedAt = G.time; t.clawUntil = G.time + SCRATCH_TIME;
+  if (isLocal(t)) t.fallenUntil = G.time + SCRATCH_TIME;
+  else Net.send({ t: 'hit', to: t.id, e: 'scratch' });
+  toast('Эльфики поцарапали: ' + t.name, 'elf');
+}
+
+/* ---------- Олень кот ---------- */
+function startVision() {
+  if (G.time < G.visionCool) { toast(`Взгляд отдыхает: ${Math.ceil(G.visionCool - G.time)} с`, 'deer'); return; }
+  G.visionUntil = G.time + VISION_TIME; G.visionCool = G.time + VISION_TIME + VISION_COOL;
+  SFX.play('portal'); toast('Олений взгляд: видно всех!', 'deer');
+}
+const seeing = () => G.time < G.visionUntil && MONSTERS[myMon()].w === 'deer';
+
+/* ---------- Санта кот: подарки ---------- */
+function throwGift() {
+  if (G.time < G.giftCool) return;
+  G.giftCool = G.time + GIFT_COOL;
+  const fwd = Q.rot(isVR() ? handQ(1) : headQ(), [0, 0, -1]);
+  const p = isVR() ? handWorld(1) : V.add(headWorld(), Q.rot(headQ(), [0.15, -0.2, -0.35]));
+  let v = V.add(V.mul(fwd, 4.6), [0, 2, 0]);
+  /* помощь в прицеле: кинуть под ноги коту впереди */
+  const aim = nearby(9, p).filter(t => V.dot(V.norm(V.sub(bodyOf(t), p)), fwd) > 0.85).sort((a, b) => V.dist(bodyOf(a), p) - V.dist(bodyOf(b), p))[0];
+  if (aim) {
+    const g = bodyOf(aim), T = 0.75, back = V.norm([g[0] - p[0], 0, g[2] - p[2]]), land = V.sub(g, V.mul(back, 0.5));
+    v = [(land[0] - p[0]) / T, (land[1] - 0.3 - p[1]) / T + 4.9 * T, (land[2] - p[2]) / T];
+  }
+  const g = { id: G.save.id + ':' + (++G.giftSeq), owner: G.save.id, p, v, born: G.time, rest: false, opened: 0 };
+  G.gifts.push(g);
+  Net.send({ t: 'gift', g: g.id, p: round2(p), v: round2(v) });
+  SFX.play('join'); toast('Подарок полетел! Кто откроет?', 'gift');
+}
+const openable = () => { const h = headWorld(); return G.gifts.find(g => !g.opened && g.owner !== G.save.id && V.dist(g.p, [h[0], h[1] - 0.5, h[2]]) < 1.5); };
+function openGift(g) {
+  g.opened = G.time; Net.send({ t: 'open', g: g.id });
+  const S = G.status;
+  spark(V.add(g.p, [0, 0.25, 0]), [1, 0.85, 0.2], 24, 3); SFX.play('pop');
+  if (Math.random() < 0.5) { S.sleepUntil = S.fallenUntil = G.time + SLEEP_TIME; release(false); toast('Сюрприз: сонная пыльца! Спишь 5 секунд', 'gift'); }
+  else { S.slowUntil = G.time + SLOW_TIME; toast('Сюрприз: слабость! Ты на 30% медленнее', 'gift'); }
+}
+function botOpens(b, g) {
+  g.opened = G.time; spark(V.add(g.p, [0, 0.25, 0]), [1, 0.85, 0.2], 24, 3); SFX.play('pop');
+  if (Math.random() < 0.5) { b.sleepUntil = b.fallenUntil = G.time + SLEEP_TIME; toast(`${b.name} открыл подарок и уснул!`, 'gift'); }
+  else { b.slowUntil = G.time + SLOW_TIME; toast(`${b.name} открыл подарок и ослаб!`, 'gift'); }
+}
+function updateGifts(dt) {
+  for (const g of G.gifts) {
+    if (!g.rest) {
+      g.v = [g.v[0], Math.max(-9, g.v[1] - 9.8 * dt), g.v[2]];
+      const q = V.add(g.p, V.mul(g.v, dt)), r = World.resolve([q[0], q[1] + 0.11, q[2]], 0.11);
+      g.p = q;
+      if (r.normals.length) {
+        g.p = [r.p[0], r.p[1] - 0.11, r.p[2]];
+        let floor = false;
+        for (const n of r.normals) { const into = V.dot(g.v, n); if (into < 0) g.v = V.sub(g.v, V.mul(n, into * 1.2)); if (n[1] > 0.7) floor = true; }
+        g.v = V.mul(g.v, 0.55);
+        if (floor && V.len(g.v) < 0.5) g.rest = true;
+      }
+    }
+    if (g.owner !== G.save.id || g.opened || G.time - g.born < 0.5) continue;
+    if (!g.opener) {
+      const b = G.bots.find(b => G.time > b.deadUntil && !b.held && Math.hypot(b.head.p[0] - g.p[0], b.head.p[2] - g.p[2]) < 1.8 && Math.abs(bodyOf(b)[1] - g.p[1]) < 1.2);
+      if (b) { g.opener = b; g.openAt = G.time + 1.1; b.openingUntil = G.time + 1.1; b.openingAt = g.p; }
+    } else if (G.time > g.openAt) { if (alive(g.opener)) botOpens(g.opener, g); else g.opener = null; }
+  }
+  G.gifts = G.gifts.filter(g => g.opened ? G.time - g.opened < 1.3 : G.time - g.born < GIFT_LIFE);
+}
+
+/* ---------- общее ---------- */
+/* умения по кнопкам; click: нажат курок, special: кнопка A */
+function powersByButtons(w, click, special) {
+  if (helpless()) return;
+  if (special) { const g = openable(); if (g) { openGift(g); return; } }
+  if (w === 'fish' && (click || special)) castFish();
+  else if (w === 'scare' && (click || special)) doHiss();
+  else if (w === 'elf' && (click || special)) sendElves();
+  else if (w === 'deer') { if (special) startVision(); else if (click) toast('Олений взгляд: кнопка A', 'deer'); }
+  else if (w === 'santa') { if (click) fireHook(); if (special) throwGift(); }
+}
+function magicUpdate(dt) {
+  if (G.hypno && (G.time > G.hypno.until || (G.hypno.by && !G.players.has(G.hypno.by) && G.time - G.hypno.at > 1))) G.hypno = null;
+  auras();
+  zapUpdate(dt);
+  if (MONSTERS[myMon()].w === 'fish' && !G.pick && !G.shovel) fishKill();
+  updateKittens(dt);
+  updateGifts(dt);
+  const g = openable();
+  if (g && !g.told) { g.told = true; toast('Подарок! Открыть: кнопка A', 'gift'); }
+}
+function magicReset() {
+  G.hypno = null; G.scratchUntil = 0; G.kittens = []; G.zaps.clear(); G.visionUntil = 0; G.fishUntil = 0;
+  Object.assign(G.status, { slowUntil: 0, scaredUntil: 0, sleepUntil: 0 });
+}
+/* что видят остальные: другие игроки узнают о рыбке и шипении по счётчикам */
+function castsSeen(p, m, head) {
+  const d = V.dist(head, headWorld());
+  if (p.mon === FISH && p.fc !== undefined && m.fc !== p.fc && zoneAt(head) === G.zone && d < FISH_RANGE) hypnotize(p.id);
+  if (p.mon === SCARY && p.hc !== undefined && m.hc !== p.hc && d < SCARE_HISS) scare(SCARE_TIME);
+  p.fc = m.fc | 0; p.hc = m.hc | 0;
+}
+
+/* ---------- отрисовка эффектов ---------- */
+function drawZzz(p) {
+  for (let i = 0; i < 3; i++) {
+    const t = (G.time * 0.6 + i / 3) % 1, k = 0.05 + t * 0.06, x = p[0] + Math.sin(t * 5) * 0.08 + t * 0.12, y = p[1] + 0.25 + t * 0.45, q = Q.y(Q.yaw(headQ()));
+    const F = M4.frame([x, y, p[2]], q, 1);
+    for (const [dx, dy, w, h, a] of [[0, 0.5, 1, 0.2, 0], [0, 0, 1.2, 0.2, 0.78], [0, -0.5, 1, 0.2, 0]]) GFX.part('cube', F, dx * k, dy * k, 0, w * k, h * k, 0.01, [0.7, 0.85, 1], 1, Q.z(a));
+  }
+}
+/* красные следы когтей на боку, что смотрит на тебя */
+function drawClaws(t) {
+  const b = bodyOf(t), e = headWorld(), yaw = Math.atan2(e[0] - b[0], e[2] - b[2]);
+  const F = M4.frame(b, Q.y(yaw), t.s);
+  for (let i = -1; i <= 1; i++) GFX.part('cube', F, i * 0.07, 0.02, 0.19, 0.018, 0.26, 0.012, [1, 0.06, 0.08], 0.9, Q.z(0.5));
+}
+function drawMagic(zone) {
+  const T = G.time, P = GFX.part, inZone = p => zoneAt(p) === zone;
+  for (const c of G.kittens) if (inZone(c.p)) drawKitten([c.p[0], c.p[1] + (c.done ? Math.abs(Math.sin(T * 14)) * 0.18 : 0), c.p[2]], c.yaw, T + c.k);
+  for (const g of G.gifts) if (inZone(g.p)) drawGift(g.p, T, g.opened ? Math.min(1, (T - g.opened) * 2.5) : 0);
+  /* мои молнии */
+  const from = V.add(handWorld(1), Q.rot(handQ(1), [0, 0, -0.27 * G.admin.body]));
+  for (const z of G.zaps.values()) if (alive(z.target)) bolt(from, bodyOf(z.target));
+  const all = targets().filter(t => inZone(t.head.p));
+  for (const t of all) {
+    const head = t.head.p;
+    if (isLocal(t) ? T < t.hypnoUntil : !!t.hy) {
+      /* рыбка кружит над зачарованным */
+      const a = T * 2.6, y = head[1] + (t.beast ? 0.45 : 0.36 * t.s);
+      drawFish(M4.frame([head[0] + Math.cos(a) * 0.3, y + Math.sin(T * 5) * 0.03, head[2] + Math.sin(a) * 0.3], Q.y(-a + Math.PI), 1), 0.75, T);
+    }
+    if (isLocal(t) ? T < t.sleepUntil : t.zz) drawZzz(head);
+    if (T < t.clawUntil) drawClaws(t);
+  }
+  for (const p of G.players.values()) {
+    if (!inZone(p.head.p)) continue;
+    if (p.kit) for (const k of p.kit) drawKitten(k.p, k.yaw, T);
+    /* чужие молнии видно по тому, кто рядом */
+    if (p.mon === SHOCK2 && p.ext > 0.6 && !p.pick) {
+      const a = p.hands[1].p;
+      for (const t of [...all, { head: { p: headWorld() }, s: G.admin.body, me: true }]) if (t !== p && V.dist(a, bodyOf(t)) < ZAP_RANGE) bolt(a, bodyOf(t));
+    }
+    if (p.hs) hissRing(p.head.p);
+  }
+  if (T < G.hissUntil) hissRing(headWorld());
+}
+function hissRing(p) {
+  const k = (G.time * 1.4) % 1, r = 0.4 + k * 2.2;
+  for (let i = 0; i < 26; i++) { const a = i / 26 * Math.PI * 2; GFX.part('cube', null, p[0] + Math.cos(a) * r, p[1] - 0.45 + Math.sin(a * 5 + G.time * 9) * 0.05, p[2] + Math.sin(a) * r, 0.05 * (1 - k) + 0.02, 0.02, 0.05 * (1 - k) + 0.02, [0.55, 0.2, 0.8], 0.8); }
+}
+/* олений взгляд: все цели ещё раз, поверх стен */
+function drawVisionTargets() {
+  GFX.layer('x'); GFX.tint([1, 0.45, 0.1]);
+  for (const t of targets()) if (here(t)) { if (t.beast) drawBeast(t); else drawOther(t); }
+  GFX.tint(null); GFX.layer('main');
+}
+
+/* ---------- что закрывает экран: рыбка, сон, царапины ---------- */
+function makeMagicPanels() {
+  const P = G.panels;
+  P.veil = new Panel('veil', 1, 1, 256, p => {
+    const c = p.c, W = p.cw, H = p.ch, T = G.time;
+    if (!G.hypno) { c.fillStyle = 'rgba(8,10,34,0.9)'; c.fillRect(0, 0, W, H); return; }
+    c.fillStyle = 'rgba(1,2,8,0.975)'; c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 9; i++) {
+      c.strokeStyle = `rgba(40,110,190,${0.16 + 0.05 * (i % 3)})`; c.lineWidth = 5; c.beginPath();
+      for (let x = 0; x <= W; x += 8) { const y = i * 30 + 8 + Math.sin(x * 0.045 + T * 2.2 + i * 1.3) * 11; x ? c.lineTo(x, y) : c.moveTo(x, y); }
+      c.stroke();
+    }
+    c.fillStyle = 'rgba(150,200,255,0.55)';
+    for (let i = 0; i < 14; i++) { c.beginPath(); c.arc((i * 71) % W + Math.sin(T * 2 + i) * 6, H - ((T * 34 + i * 47) % H), 2 + i % 4, 0, 7); c.fill(); }
+  });
+  P.fishpic = new Panel('fishpic', 1, 0.62, 400, p => {
+    const c = p.c;
+    const blob = (x, y, rx, ry, fill, a = 0) => { c.beginPath(); c.ellipse(x, y, rx, ry, a, 0, 7); c.fillStyle = fill; c.fill(); };
+    const tri = (a, b, d, fill) => { c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.lineTo(...d); c.closePath(); c.fillStyle = fill; c.fill(); };
+    tri([270, 124], [384, 48], [368, 200], '#ff6a1f');
+    tri([150, 70], [235, 22], [245, 80], '#ff6a1f');
+    blob(180, 126, 140, 78, '#ff9a2b'); blob(176, 152, 108, 38, '#ffd36b');
+    blob(100, 104, 30, 30, '#ffffff'); blob(92, 106, 14, 14, '#101020'); blob(88, 100, 5, 5, '#ffffff');
+    c.strokeStyle = '#8a2b05'; c.lineWidth = 7; c.beginPath(); c.arc(70, 134, 34, 0.5, 1.7); c.stroke();
+    for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(190 + i * 34, 118, 26, -0.9, 0.9); c.stroke(); }
+  });
+  P.claws = new Panel('claws', 1, 1, 512, p => {
+    const c = p.c, R = rng(5);
+    for (const [x, y, len, a] of [[60, 40, 250, 0.72], [250, 150, 280, 0.82], [30, 250, 210, 0.6]]) for (let k = 0; k < 4; k++) {
+      const ox = x + k * 46, oy = y - k * 12, l = len * (0.85 + R() * 0.3), dx = Math.cos(a) * l, dy = Math.sin(a) * l;
+      /* след когтя: толстый посередине, острый на концах */
+      c.beginPath(); c.moveTo(ox, oy);
+      c.quadraticCurveTo(ox + dx / 2 + 24, oy + dy / 2 - 16, ox + dx, oy + dy);
+      c.quadraticCurveTo(ox + dx / 2 + 4, oy + dy / 2 + 6, ox, oy);
+      c.fillStyle = '#e3101a'; c.fill(); c.lineWidth = 3; c.strokeStyle = '#7a0006'; c.stroke();
+    }
+  });
+  for (const n of ['veil', 'fishpic', 'claws']) P[n].visible = false;
+}
+/* панель перед самыми глазами; dx, dy в долях половины экрана */
+function stick(panel, dist, w, h, dx = 0, dy = 0, roll = 0) {
+  const s = G.admin.body, q = headQ(), d = dist * s;
+  const hw = d * (isVR() ? 1.2 : Math.tan(G.hfov / 2)), hh = d * (isVR() ? 1.2 : Math.tan(G.vfov / 2));
+  panel.pos = V.add(headWorld(), Q.rot(q, [dx * hw, dy * hh, -d])); panel.q = Q.mul(q, Q.z(roll));
+  const size = Math.min(hw, hh) * 2;
+  panel.w = w === 'screen' ? hw * 2.1 : size * w; panel.h = h === 'screen' ? hh * 2.1 : size * h;
+  panel.s = 1; panel.visible = true;
+}
+function placeOverlays() {
+  const P = G.panels, T = G.time, sleep = T < G.status.sleepUntil, veil = !!G.hypno || sleep;
+  P.veil.visible = P.fishpic.visible = P.claws.visible = false;
+  if (veil) {
+    stick(P.veil, 0.32, 'screen', 'screen');
+    if (T - G.veilAt > (G.hypno ? 0.09 : 1)) { G.veilAt = T; P.veil.dirty = true; }
+  }
+  if (G.hypno) stick(P.fishpic, 0.3, 0.62, 0.38, Math.sin(T * 1.3) * 0.28, Math.sin(T * 2.1) * 0.18, Math.sin(T * 2.6) * 0.16);
+  if (T < G.scratchUntil) stick(P.claws, 0.28, 'screen', 'screen');
+}
+
+/* Зима: деревня в снегу, четыре домика, снежинки, лопата, снеговики и лавки */
+const WPORTAL = { x: -6, z: -1.55 };
+const WINTER = { x: -60, edge: -25, spawn: [-60, 0, 22] };
+/* подставка в зимнем лобби, машина для снега, фон зимней ночи */
+const WSTAND = [WINTER.x + 4.9, 0, 18.4];
+const MACHINE = [WINTER.x - 12.75, 0, -2.3];
+const WINTER_ENV = { fog: [0.1, 0.15, 0.28], near: 22, far: 62, amb: [0.1, 0.12, 0.13] };
+/* домики относительно центра деревни; door: на какой стене дверь (n: -z, s: +z, w: -x, e: +x) */
+const HOUSES = {
+  lobby: { x0: -7, x1: 7, z0: 14, z1: 25, h: 4.1, door: 'n', wood: [0.5, 0.31, 0.16] },
+  left: { x0: -13.5, x1: -6.5, z0: -4.2, z1: 2.4, h: 3.2, door: 'e', wood: [0.46, 0.28, 0.17] },
+  right: { x0: 6.5, x1: 13.5, z0: -4.2, z1: 2.4, h: 3.2, door: 'w', wood: [0.52, 0.3, 0.14] },
+  middle: { x0: -4.5, x1: 4.5, z0: -16, z1: -8.5, h: 3.4, door: 's', wood: [0.42, 0.27, 0.2] }
+};
+const houseAt = p => {
+  const x = p[0] - WINTER.x;
+  for (const k in HOUSES) { const h = HOUSES[k]; if (x > h.x0 && x < h.x1 && p[2] > h.z0 && p[2] < h.z1) return k; }
+  return null;
+};
+const FIRES = [
+  { p: [WINTER.x - 3.5, 0, 24.45], yaw: Math.PI, h: 4.1 }, { p: [WINTER.x - 9, 0, -3.65], yaw: 0, h: 3.2 },
+  { p: [WINTER.x + 10, 0, -3.65], yaw: 0, h: 3.2 }, { p: [WINTER.x - 3.95, 0, -12], yaw: Math.PI / 2, h: 3.4 }
+];
+/* порядок тот же, что в drawAccessories */
+const ACCESSORIES = [
+  { name: 'Колокольчик', price: 1 }, { name: 'Шарф', price: 4 }, { name: 'Бабочка', price: 8 }, { name: 'Шапка Санты', price: 12 },
+  { name: 'Свитер', price: 25 }, { name: 'Мешок подарков', price: 35 }, { name: 'Плащ Санты', price: 50 }, { name: 'Гирлянда', price: 70 }, { name: 'Ледяные крылья', price: 100 }
+];
+const WBAGS = [
+  { name: 'Обычный', cap: 10, price: 0 }, { name: 'Мешок на 20', cap: 20, price: 1 }, { name: 'Мешок на 50', cap: 50, price: 10 },
+  { name: 'Мешок на 100', cap: 100, price: 50 }, { name: 'Мешок на 500', cap: 500, price: 100 }
+];
+const SHOVEL_DIG = 5, SNOW_PER_MAN = 100, THROW_MAX = 25, SNOW_SPEED = [2.4, 2.9, 3.4], SNOW_SIZE = [1.1, 0.95, 0.8];
+/* пьедесталы трёх зимних монстров в среднем домике */
+const wPed = k => [WINTER.x - 2.6 + k * 2.6, 0.5, -14.6];
+
+Object.assign(G, { shovel: false, shovelOff: false, shovelTold: false, digAt: 0, handSpeed: [0, 0], holes: [], snowmen: [], snowGame: null, balls: [], machineAt: 0, wshop: 'swap', wstand: -1 });
+
+const winterBag = () => WBAGS[G.save.wbag].cap;
+const winterDirty = () => dirty('wmachine', 'wflakes', 'wacc', 'wmon', 'wterm');
+
+/* ---------- постройка деревни ---------- */
+function buildWinter({ R, tint, solid, deco }) {
+  const W = WINTER.x, snow = [0.86, 0.9, 1], plank = [0.52, 0.34, 0.19], red = [0.66, 0.09, 0.12], gold = [0.9, 0.68, 0.2], dark = [0.2, 0.13, 0.09], pine = [0.07, 0.3, 0.2], warm = [1, 0.8, 0.42];
+  const ball = (x, y, z, sx, sy, sz, col, emi = 0) => GFX.staticShape('ball', [x, y, z], [sx, sy, sz], col, emi);
+  /* земля и невидимый край деревни */
+  solid(W - 19, W + 19, -0.5, 0, -20, 27);
+  for (let x = W - 19; x < W + 18.9; x += 2) for (let z = -20; z < 26.9; z += 2.35) deco(x + 1, -0.25, z + 1.175, 2, 0.5, 2.35, tint(snow, 0.08));
+  solid(W - 19.6, W - 19, -0.5, 9, -20, 27); solid(W + 19, W + 19.6, -0.5, 9, -20, 27);
+  solid(W - 19.6, W + 19.6, -0.5, 9, -20.6, -20); solid(W - 19.6, W + 19.6, -0.5, 9, 27, 27.6);
+  for (let i = 0; i < 90; i++) {
+    const side = i % 4, t = R();
+    const x = side === 0 ? W - 18.6 : side === 1 ? W + 18.6 : W - 18.6 + t * 37.2;
+    const z = side === 2 ? -19.6 : side === 3 ? 26.6 : -19.6 + t * 46.2;
+    ball(x + R() - 0.5, 0, z + R() - 0.5, 1.4 + R() * 1.6, 0.8 + R() * 1.4, 1.4 + R() * 1.6, tint(snow, 0.1), 0.06);
+  }
+  /* дорожки от лобби к домикам */
+  const path = (x, z, sx, sz) => deco(x, 0.004, z, sx, 0.006, sz, [0.68, 0.73, 0.88]);
+  path(W, 2.75, 1.5, 22.5); path(W, -0.9, 13, 1.3);
+  /* ёлки */
+  const tree = (x, z, s) => {
+    GFX.staticShape('cyl', [x, 0.3 * s, z], [0.3 * s, 0.6 * s, 0.3 * s], dark);
+    for (let i = 0; i < 4; i++) {
+      const w = (1.9 - i * 0.38) * s, y = (0.85 + i * 0.55) * s;
+      GFX.staticShape('cone', [x, y, z], [w, s, w], tint(pine, 0.25));
+      GFX.staticShape('cone', [x, y + 0.29 * s, z], [w * 0.5, 0.42 * s, w * 0.5], snow, 0.12);
+    }
+    solid(x - 0.22 * s, x + 0.22 * s, 0, 2 * s, z - 0.22 * s, z + 0.22 * s);
+  };
+  for (const [x, z, s] of [[-16, -17, 1.3], [-11, -18, 1], [10, -18, 1.2], [16, -15, 1.4], [-17, -7, 1.1], [17, -6, 1], [-17, 8, 1.3], [16, 9, 1.1], [-14, 15, 1.2], [14, 17, 1.4], [-12, 23, 1], [12, 23, 1.1], [-8, -18, 0.9], [7, -18.2, 0.8]]) tree(W + x, z, s);
+  tree(W + 3.6, 7.5, 1.6); tree(W + 5.6, 23.4, 0.8);
+  /* фонари */
+  for (const [x, z] of [[-3, 11], [3, 11], [-5.2, 1.4], [5.2, 1.4], [-3, -6], [3, -6]]) {
+    GFX.staticShape('cyl', [W + x, 1.1, z], [0.1, 2.2, 0.1], dark);
+    deco(W + x, 2.3, z, 0.22, 0.26, 0.22, warm, 1);
+    ball(W + x, 2.49, z, 0.36, 0.14, 0.36, snow, 0.2);
+    solid(W + x - 0.07, W + x + 0.07, 0, 2.4, z - 0.07, z + 0.07);
+  }
+  /* небо: звёзды и луна */
+  for (let i = 0; i < 110; i++) GFX.staticShape('gem', [W - 24 + R() * 48, 9 + R() * 7, -24 + R() * 54], [0.08, 0.08, 0.08], R() < 0.25 ? [1, 0.9, 0.6] : [0.85, 0.92, 1], 1);
+  ball(W + 13, 12, -23, 2.4, 2.4, 0.4, [1, 0.97, 0.82], 1);
+
+  /* домики из брёвен */
+  const T = 0.3, D = 0.85, DH = 2.35;
+  for (const k in HOUSES) {
+    const h = HOUSES[k], x0 = W + h.x0, x1 = W + h.x1, z0 = h.z0, z1 = h.z1, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    for (let x = x0; x < x1 - 0.05; x += 0.7) deco(x + Math.min(0.7, x1 - x) / 2, 0.006, cz, Math.min(0.68, x1 - x), 0.012, z1 - z0, tint(plank, 0.3));
+    const logs = (ax0, ax1, az0, az1, y0, y1) => {
+      solid(ax0, ax1, y0, y1, az0, az1);
+      const n = Math.max(1, Math.round((y1 - y0) / 0.3)), hh = (y1 - y0) / n;
+      for (let i = 0; i < n; i++) {
+        const fat = i % 2 ? 0.05 : 0, f = i % 2 ? 1.12 : 0.9;
+        deco((ax0 + ax1) / 2, y0 + hh * (i + 0.5), (az0 + az1) / 2, ax1 - ax0 + (ax1 - ax0 < 0.4 ? fat : 0), hh, az1 - az0 + (az1 - az0 < 0.4 ? fat : 0), tint(h.wood.map(v => v * f), 0.14));
+      }
+    };
+    for (const side of ['n', 's', 'w', 'e']) {
+      const alongX = side === 'n' || side === 's', a = alongX ? x0 : z0 + T, b = alongX ? x1 : z1 - T, mid = alongX ? cx : cz;
+      const fix = side === 'n' ? [z0, z0 + T] : side === 's' ? [z1 - T, z1] : side === 'w' ? [x0, x0 + T] : [x1 - T, x1];
+      const seg = (u0, u1, y0, y1) => alongX ? logs(u0, u1, fix[0], fix[1], y0, y1) : logs(fix[0], fix[1], u0, u1, y0, y1);
+      if (h.door !== side) { seg(a, b, 0, h.h); continue; }
+      seg(a, mid - D, 0, h.h); seg(mid + D, b, 0, h.h); seg(mid - D, mid + D, DH, h.h);
+      /* наличники двери */
+      const fm = (fix[0] + fix[1]) / 2;
+      for (const s of [-1, 1]) alongX ? deco(mid + s * D, DH / 2, fm, 0.12, DH, T + 0.1, dark) : deco(fm, DH / 2, mid + s * D, T + 0.1, DH, 0.12, dark);
+      alongX ? deco(mid, DH, fm, D * 2 + 0.12, 0.14, T + 0.1, dark) : deco(fm, DH, mid, T + 0.1, 0.14, D * 2 + 0.12, dark);
+    }
+    /* потолок, двускатная крыша под снегом и фронтоны */
+    solid(x0, x1, h.h, h.h + 0.2, z0, z1);
+    deco(cx, h.h + 0.06, cz, x1 - x0, 0.1, z1 - z0, tint(dark, 0.2));
+    for (const x of [x0 + (x1 - x0) * 0.3, x0 + (x1 - x0) * 0.7]) deco(x, h.h - 0.02, cz, 0.6, 0.06, 0.6, warm, 1);
+    const half = (z1 - z0) / 2 + 0.4, rise = Math.min(1.5, half * 0.32), ang = Math.atan2(rise, half), len = Math.hypot(half, rise);
+    for (const s of [-1, 1]) {
+      const z = cz + s * half / 2, y = h.h + 0.14 + rise / 2, q = Q.x(s * ang);
+      deco(cx, y, z, x1 - x0 + 0.7, 0.14, len, [0.36, 0.13, 0.11], 0, q);
+      deco(cx, y + 0.11, z, x1 - x0 + 0.76, 0.1, len * 0.96, tint(snow, 0.06), 0.08, q);
+      for (let x = x0 - 0.2; x < x1 + 0.3; x += 0.55) GFX.staticShape('cone', [x, h.h + 0.03 - R() * 0.03, cz + s * half], [0.07, 0.14 + R() * 0.2, 0.07], [0.8, 0.95, 1], 0.45, Q.x(Math.PI));
+    }
+    deco(cx, h.h + 0.3 + rise, cz, x1 - x0 + 0.76, 0.14, 0.22, snow, 0.1);
+    for (let i = 0; i < 4; i++) for (const x of [x0 + T / 2, x1 - T / 2])
+      deco(x, h.h + 0.14 + rise * (i + 0.5) / 4, cz, T - 0.02, rise / 4, (z1 - z0) * (1 - (i + 0.8) / 4), tint(h.wood, 0.2));
+    /* красный ковёр с золотой каймой */
+    const big = k === 'lobby', cw = big ? 4.6 : 2.8, cd = big ? 3.6 : 2.2;
+    deco(cx, 0.016, cz, cw, 0.008, cd, gold, 0.3); deco(cx, 0.021, cz, cw - 0.2, 0.008, cd - 0.2, red, 0.12);
+    deco(cx, 0.026, cz, cd * 0.4, 0.008, cd * 0.4, gold, 0.3, Q.y(Math.PI / 4)); deco(cx, 0.031, cz, cd * 0.27, 0.008, cd * 0.27, red, 0.12, Q.y(Math.PI / 4));
+  }
+  /* окна со светом: alongX стена смотрит вдоль z; out: в какую сторону улица */
+  const pane = (x, y, z, alongX, out) => {
+    for (const side of [out, -out]) {
+      const off = side === out ? 0.02 : T + 0.02;
+      const d = (w, hh, col, emi, lift) => { const o = side === out ? out * (off + lift) : -out * (off + lift); alongX ? deco(x, y, z + o, w, hh, 0.03, col, emi) : deco(x + o, y, z, 0.03, hh, w, col, emi); };
+      d(0.9, 0.9, dark, 0, 0); d(0.74, 0.74, warm, 0.92, 0.012); d(0.05, 0.74, dark, 0, 0.024); d(0.74, 0.05, dark, 0, 0.026);
+    }
+  };
+  pane(W - 5, 1.6, 14, true, -1); pane(W + 5, 1.6, 14, true, -1);
+  pane(W - 13.5, 1.6, -0.9, false, -1); pane(W - 10, 1.6, -4.2, true, -1); pane(W - 9, 1.6, 2.4, true, 1);
+  pane(W + 11, 1.6, 2.4, true, 1); pane(W + 9, 1.6, -4.2, true, -1);
+  pane(W - 2.6, 2.25, -16, true, -1); pane(W + 2.6, 2.25, -16, true, -1); pane(W - 2.8, 1.6, -8.5, true, 1); pane(W + 2.8, 1.6, -8.5, true, 1);
+
+  /* камины: огонь рисуется в drawWinter */
+  const brick = [0.52, 0.2, 0.14];
+  for (const f of FIRES) {
+    const q = Q.y(f.yaw), turned = Math.abs(Math.sin(f.yaw)) > 0.5;
+    const at = (x, y, z, sx, sy, sz, col, emi = 0) => { const o = Q.rot(q, [x, 0, z]); deco(f.p[0] + o[0], y, f.p[2] + o[2], sx, sy, sz, col, emi, q); };
+    at(0, 0.58, 0, 1.4, 1.16, 0.5, brick);
+    for (let i = 0; i < 5; i++) for (const x of [-0.56, 0.56]) at(x + (i % 2) * 0.05 - 0.025, 0.12 + i * 0.22, 0.253, 0.24, 0.18, 0.02, tint(brick, 0.5));
+    at(0, 0.45, 0.253, 0.84, 0.72, 0.012, [0.06, 0.03, 0.03]);
+    at(0, 1.21, 0.04, 1.66, 0.1, 0.62, dark);
+    at(0, (1.26 + f.h) / 2, -0.04, 0.8, f.h - 1.26, 0.4, tint(brick, 0.2));
+    for (const [x, c] of [[-0.6, red], [0.6, [0.1, 0.5, 0.2]]]) { at(x, 1.02, 0.34, 0.13, 0.22, 0.04, c, 0.2); at(x + 0.045, 0.9, 0.34, 0.2, 0.09, 0.05, c, 0.2); at(x, 1.14, 0.34, 0.15, 0.05, 0.05, snow, 0.2); }
+    for (const [x, c] of [[-0.3, [0.2, 0.5, 1]], [0, gold], [0.3, red]]) at(x, 1.33, 0.1, 0.11, 0.14, 0.11, c, 0.4);
+    const ex = turned ? 0.25 : 0.7, ez = turned ? 0.7 : 0.25;
+    solid(f.p[0] - ex, f.p[0] + ex, 0, 1.26, f.p[2] - ez, f.p[2] + ez);
+    deco(f.p[0], f.h + 1.1, f.p[2], 0.6, 1.1, 0.5, brick); deco(f.p[0], f.h + 1.7, f.p[2], 0.72, 0.14, 0.62, snow, 0.1);
+  }
+
+  /* левый домик: снежная машина болтов и прилавок лавки снежинок */
+  const M = MACHINE, metal = [0.45, 0.6, 0.78];
+  deco(M[0], 0.34, M[2], 0.84, 0.68, 1.2, [0.2, 0.36, 0.55]); solid(M[0] - 0.42, M[0] + 0.42, 0, 0.7, M[2] - 0.6, M[2] + 0.6);
+  deco(M[0], 0.69, M[2], 0.62, 0.02, 0.96, [0.02, 0.03, 0.07]);
+  for (const s of [-1, 1]) { deco(M[0] + s * 0.37, 0.8, M[2], 0.05, 0.27, 1.14, metal, 0.1, Q.z(-s * 0.45)); deco(M[0], 0.8, M[2] + s * 0.55, 0.78, 0.27, 0.05, metal, 0.1, Q.x(s * 0.45)); }
+  deco(M[0] + 0.43, 0.34, M[2], 0.02, 0.05, 1.2, gold, 0.4);
+  for (let i = 0; i < 12; i++) ball(M[0] + 0.62 + R() * 0.3, 0.07 + (i % 3) * 0.08, M[2] + 0.75 + R() * 0.35 - (i % 3) * 0.05, 0.17, 0.17, 0.17, snow, 0.25);
+  deco(W - 10, 0.17, 1.9, 1.6, 0.34, 0.34, [0.34, 0.2, 0.14]); deco(W - 10, 0.35, 1.73, 1.62, 0.04, 0.02, gold, 0.4);
+  solid(W - 10.8, W - 9.2, 0, 0.34, 1.73, 2.1);
+  /* правый домик: прилавок и манекен */
+  deco(W + 13.02, 0.17, -0.9, 0.34, 0.34, 1.6, [0.34, 0.2, 0.14]); deco(W + 12.85, 0.35, -0.9, 0.02, 0.04, 1.62, gold, 0.4);
+  solid(W + 12.85, W + 13.2, 0, 0.34, -1.7, -0.1);
+  GFX.staticShape('cyl', [W + 12.3, 0.08, 1.2], [0.66, 0.16, 0.66], gold, 0.3);
+  /* средний домик: три пьедестала */
+  for (let i = 0; i < 3; i++) {
+    const [x, y, z] = wPed(i);
+    deco(x, y / 2, z, 0.9, y, 0.9, [0.62, 0.74, 0.95]); solid(x - 0.45, x + 0.45, 0, y, z - 0.45, z + 0.45);
+    deco(x, y + 0.005, z, 0.74, 0.012, 0.74, [1, 1, 1], 0.45); deco(x, y * 0.6, z + 0.452, 0.9, 0.07, 0.01, red, 0.3);
+  }
+  /* зимнее лобби: подставка для монстра, подарки */
+  deco(WSTAND[0], 0.15, WSTAND[2], 0.8, 0.3, 0.8, [0.2, 0.3, 0.5]); deco(WSTAND[0], 0.31, WSTAND[2], 0.62, 0.02, 0.62, gold, 0.4);
+  solid(WSTAND[0] - 0.4, WSTAND[0] + 0.4, 0, 0.3, WSTAND[2] - 0.4, WSTAND[2] + 0.4);
+  for (const [x, z, s, c] of [[4.6, 22.9, 0.42, red], [5.9, 22.2, 0.3, [0.12, 0.5, 0.2]], [4.9, 24, 0.34, [0.2, 0.4, 0.9]], [-5.9, 24, 0.4, [0.5, 0.2, 0.6]]]) {
+    deco(W + x, s / 2, z, s, s, s, c, 0.15); deco(W + x, s / 2, z, s * 1.03, s * 1.03, s * 0.18, gold, 0.35); deco(W + x, s / 2, z, s * 0.18, s * 1.03, s * 1.03, gold, 0.35);
+    solid(W + x - s / 2, W + x + s / 2, 0, s, z - s / 2, z + s / 2);
+  }
+
+  /* синие порталы: в зимнем лобби обратно и в главном лобби сюда */
+  const blue = [[1.1, 2.1, [0.03, 0.14, 0.4]], [0.86, 1.78, [0.05, 0.28, 0.66]], [0.6, 1.38, [0.12, 0.5, 0.95]], [0.32, 0.9, [0.55, 0.85, 1]]], rim = [0.62, 0.74, 0.92];
+  blue.forEach(([w, hh, c], i) => deco(W, 1.05, 24.68 - i * 0.004, w, hh, 0.02, c, 0.85));
+  for (const s of [-1, 1]) deco(W + s * 0.62, 1.1, 24.64, 0.15, 2.2, 0.14, rim, 0.15);
+  deco(W, 2.19, 24.64, 1.39, 0.15, 0.14, rim, 0.15);
+  const P0 = WPORTAL;
+  blue.forEach(([w, hh, c], i) => deco(P0.x + 0.035 + i * 0.004, 1.05, P0.z, 0.02, hh, w, c, 0.85));
+  for (const s of [-1, 1]) deco(P0.x + 0.07, 1.1, P0.z + s * 0.62, 0.14, 2.2, 0.15, rim, 0.15);
+  deco(P0.x + 0.07, 2.19, P0.z, 0.14, 0.15, 1.39, rim, 0.15);
+  ball(P0.x + 0.1, 2.3, P0.z, 0.24, 0.16, 1.45, snow, 0.3);
+  deco(P0.x + 0.3, 0.012, P0.z, 0.5, 0.02, 1.1, [0.85, 0.92, 1], 0.45);
+  /* вокруг портала намело снега */
+  for (let i = 0; i < 34; i++) {
+    const s = i % 2 ? 1 : -1, r = R(), wide = 0.22 + R() * 0.3;
+    ball(P0.x + 0.1 + R() * 0.5 * (1 - r), 0.02, P0.z + s * (0.62 + r * 0.42), wide, wide * 0.6, wide, snow, 0.22);
+  }
+  for (let i = 0; i < 9; i++) GFX.staticShape('cone', [P0.x + 0.16, 2.08 - R() * 0.04, P0.z - 0.5 + i * 0.125], [0.05, 0.1 + R() * 0.16, 0.05], [0.8, 0.95, 1], 0.5, Q.x(Math.PI));
+}
+
+/* ---------- лопата ---------- */
+function drawShovel(F) {
+  const P = GFX.part, flat = Q.x(-Math.PI / 2), wood = [0.55, 0.36, 0.18];
+  P('cyl', F, 0, 0, -0.2, 0.036, 0.56, 0.036, wood, 0, flat);
+  P('cube', F, 0, 0, 0.09, 0.12, 0.035, 0.035, [0.85, 0.1, 0.12], 0.2);
+  P('cube', F, 0, -0.008, -0.56, 0.19, 0.022, 0.2, [0.62, 0.72, 0.86], 0.25);
+  for (const s of [-1, 1]) P('cube', F, s * 0.092, 0.016, -0.55, 0.012, 0.045, 0.18, [0.5, 0.6, 0.75], 0.2);
+  P('ball', F, 0, 0.022, -0.59, 0.13, 0.05, 0.11, [0.96, 0.98, 1], 0.4);
+}
+function addSnow(n) {
+  const got = Math.max(0, Math.min(n, winterBag() - G.save.snow));
+  if (got) { G.save.snow += got; persist(); winterDirty(); }
+  else toast(`Мешок полон (${winterBag()})! Обменяй снег на ❄ или брось в машину`, 'snowfull');
+  return got;
+}
+function dig(p) {
+  if (G.time < G.digAt) return;
+  G.digAt = G.time + 0.45;
+  if (!addSnow(SHOVEL_DIG)) return;
+  G.holes.push({ p: [p[0], 0.011, p[2]], until: G.time + 25, r: Math.random() * 6 });
+  if (G.holes.length > 30) G.holes.shift();
+  spark([p[0], 0.1, p[2]], [0.95, 0.97, 1], 12, 2.2);
+  SFX.play('puff');
+  toast(`Снег в мешке: ${G.save.snow} из ${winterBag()}`, 'snow');
+}
+
+/* ---------- снеговик: три попадания стрелкой в зелёное ---------- */
+function startSnow(at) {
+  G.snowGame = { from: headWorld(), at, stage: 0, a: 0, zone: 1.5 + Math.random() * 3.3, speed: SNOW_SPEED[0], until: G.time + 30, ready: G.time + 0.35, msg: '' };
+  dirty('snowring');
+  SFX.play('puff');
+}
+function pressSnow() {
+  const g = G.snowGame;
+  if (!g || G.time < g.ready) return;
+  g.ready = G.time + 0.25;
+  const off = Math.abs((((g.a - g.zone) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+  dirty('snowring');
+  if (off > SNOW_SIZE[g.stage] / 2 + 0.07) { g.msg = 'Мимо! Ещё раз'; SFX.play('deny'); return; }
+  g.stage++; SFX.play('level'); spark([g.at[0], 0.1 + g.stage * 0.2, g.at[2]], [0.95, 0.97, 1], 18, 2);
+  if (g.stage < 3) { g.zone = (g.zone + 1.6 + Math.random() * 3) % (Math.PI * 2); g.speed = SNOW_SPEED[g.stage]; g.msg = 'Отлично!'; return; }
+  const head = headWorld();
+  G.snowGame = null;
+  G.snowmen.push({ p: g.at, yaw: Math.atan2(g.at[0] - head[0], g.at[2] - head[2]), born: G.time });
+  if (G.snowmen.length > 10) G.snowmen.shift();
+  G.save.snow += SNOW_PER_MAN; persist(); winterDirty();
+  SFX.play('join'); toast(`Снеговик готов! +${SNOW_PER_MAN} снега`, 'snow');
+}
+
+/* грип (ВЗЯТЬ) зимой: у машины кинуть снег, на улице по снегу начать лепить */
+function winterGrab() {
+  if (G.zone !== 'winter' || helpless()) return;
+  for (const h of [0, 1]) {
+    if (!pressed(h, 'grip') || G.items.some(it => it.held === h && !it.gone)) continue;
+    if (G.snowGame) { pressSnow(); return; }
+    const p = handWorld(h), head = headWorld(), s = G.admin.body;
+    if (G.items.some(it => !it.gone && V.dist(it.p, p) < (isVR() ? 0.3 : 1.4))) continue;
+    if (Math.hypot(head[0] - MACHINE[0], head[2] - MACHINE[2]) < 1.6 * Math.max(1, s)) { throwSnow(THROW_MAX); return; }
+    if (houseAt(head)) continue;
+    if (isVR() && p[1] > 0.55 * s && Q.rot(handQ(h), [0, 0, -1])[1] > -0.6) continue;
+    const f = Q.rot(headQ(), [0, 0, -1]), fwd = V.norm([f[0], 0, f[2]]);
+    const at = isVR() ? [p[0], 0, p[2]] : [head[0] + fwd[0] * 0.95, 0, head[2] + fwd[2] * 0.95];
+    if (houseAt([at[0], 0.5, at[2]])) continue;
+    startSnow(at);
+    return;
+  }
+}
+
+/* ---------- машина, обмен и лавки ---------- */
+function throwSnow(max) {
+  const n = Math.min(max, G.save.snow);
+  if (!n) { SFX.play('deny'); toast('Снега нет: копай лопатой или лепи снеговика', 'machine'); return; }
+  G.save.snow -= n; G.save.coins += n; persist();
+  const h = headWorld();
+  for (let i = 0; i < Math.min(14, n); i++) G.balls.push({ from: [h[0], h[1] - 0.35 * G.admin.body, h[2]], t: -i * 0.06 });
+  toast('+' + bolts(n) + ' за снег', 'machine');
+  SFX.play('puff');
+  winterDirty(); dirty('terminal', 'seller', 'shop');
+}
+function snowToFlakes(k) {
+  const n = Math.min(k, Math.floor(G.save.snow / 10));
+  if (!n) { SFX.play('deny'); toast('Нужно хотя бы 10 снега'); return; }
+  G.save.snow -= n * 10; G.save.flakes += n; SFX.play('coin'); toast(`+${fmt(n)} ❄`); persist(); winterDirty();
+}
+function boltsToFlakes(k) {
+  const n = Math.min(k, Math.floor(G.save.coins / 100));
+  if (!n) { SFX.play('deny'); toast('Нужно хотя бы 100 болтов'); return; }
+  G.save.coins -= n * 100; G.save.flakes += n * 10; SFX.play('coin'); toast(`+${fmt(n * 10)} ❄`); persist(); winterDirty(); dirty('terminal', 'seller', 'shop');
+}
+/* хватает ли снежинок; если да, списывает */
+function payFlakes(price) {
+  if (G.save.flakes < price) { SFX.play('deny'); toast(`Нужно ещё ${fmt(price - G.save.flakes)} ❄`, 'poor'); return false; }
+  G.save.flakes -= price; SFX.play('level'); persist();
+  return true;
+}
+function buyWBag(i) {
+  if (i <= G.save.wbag || !payFlakes(WBAGS[i].price)) return;
+  G.save.wbag = i; toast(`Куплен мешок на ${WBAGS[i].cap} снега!`); winterDirty();
+}
+function buyAcc(i) {
+  const bit = 1 << i, sv = G.save;
+  if (sv.accOwn & bit) { sv.accWear ^= bit; persist(); }
+  else if (payFlakes(ACCESSORIES[i].price)) { sv.accOwn |= bit; sv.accWear |= bit; toast(`Куплено: ${ACCESSORIES[i].name}!`); }
+  winterDirty();
+}
+function buyMonster(i) {
+  if (!G.save.owned.includes(i)) {
+    if (!payFlakes(MONSTERS[i].price)) return;
+    G.save.owned.push(i); toast(`${MONSTERS[i].name} теперь твой!`);
+  }
+  chooseMonster(i); winterDirty();
+}
+
+/* подошёл к подставке или пьедесталу и стал этим монстром */
+function winterStand() {
+  const h = headWorld(), reach = 0.55 + BODY_R * G.admin.body;
+  let near = -1;
+  if (h[1] < 2.3) {
+    if (Math.hypot(h[0] - WSTAND[0], h[2] - WSTAND[2]) < reach) near = 100;
+    for (let k = 0; k < 3; k++) { const p = wPed(k); if (Math.hypot(h[0] - p[0], h[2] - p[2]) < reach + 0.1) near = ELF + k; }
+  }
+  if (near >= 0 && near !== G.wstand) { chooseMonster(near === 100 ? G.term.look : near); winterDirty(); }
+  G.wstand = near;
+}
+function winterUpdate(dt) {
+  const inW = G.zone === 'winter', head = headWorld();
+  const want = inW && !houseAt(head) && !G.shovelOff && !G.snowGame && !G.pick;
+  if (want && !G.shovelTold) { G.shovelTold = true; toast('Лопата в лапе! Убрать: ' + (isVR() ? 'правый стик' : 'кнопка ЛОПАТА'), 'shovel'); }
+  G.shovel = want;
+  for (const b of G.balls) {
+    b.t += dt;
+    if (b.t >= 0.55 && !b.done) {
+      b.done = true;
+      G.sparks.push({ bolt: true, c: [0.74, 0.78, 0.88], life: 1.3 + Math.random() * 0.8, s: 0.07, p: [MACHINE[0] + 0.1, 1.05, MACHINE[2] + (Math.random() - 0.5) * 0.6], v: [0.5 + Math.random() * 1.1, 1.5 + Math.random() * 1.6, (Math.random() - 0.5) * 1.5] });
+      SFX.play('coin'); G.machineAt = G.time + 0.6;
+    }
+  }
+  G.balls = G.balls.filter(b => !b.done);
+  G.holes = G.holes.filter(h => h.until > G.time);
+  const g = G.snowGame;
+  if (g) {
+    g.a = (g.a + g.speed * dt) % (Math.PI * 2);
+    if (!inW || helpless() || G.time > g.until || pressed(1, 'b') || Math.hypot(head[0] - g.from[0], head[2] - g.from[2]) > 1.3) { G.snowGame = null; toast('Снеговик развалился', 'snow'); }
+    else if (pressed(0, 'trigger') || pressed(1, 'trigger')) pressSnow();
+  }
+  if (!G.shovel || helpless()) return;
+  const s = G.admin.body;
+  if (isVR()) {
+    /* копок: ковш у самой земли и лапа движется */
+    const tip = V.add(handWorld(1), Q.rot(handQ(1), [0, 0, -0.58 * s]));
+    if (tip[1] < 0.15 * s && G.handSpeed[1] > 0.45 && !houseAt([tip[0], 0.5, tip[2]])) dig(tip);
+  } else if (pressed(1, 'trigger')) {
+    const f = Q.rot(headQ(), [0, 0, -1]), fwd = V.norm([f[0], 0, f[2]]), p = [head[0] + fwd[0] * 0.8, 0, head[2] + fwd[2] * 0.8];
+    if (!houseAt([p[0], 0.5, p[2]])) dig(p);
+  }
+}
+
+/* ---------- отрисовка ---------- */
+function drawSnowman(p, yaw, k, parts = 3) {
+  const P = GFX.part, F = M4.frame(p, Q.y(yaw), k), white = [0.96, 0.98, 1], black = [0.07, 0.06, 0.12], red = [0.85, 0.1, 0.12];
+  P('ball', F, 0, 0.17, 0, 0.42, 0.36, 0.42, white, 0.22);
+  if (parts > 1) P('ball', F, 0, 0.42, 0, 0.3, 0.27, 0.3, white, 0.22);
+  if (parts < 3) return;
+  P('ball', F, 0, 0.62, 0, 0.21, 0.2, 0.21, white, 0.22);
+  for (const s of [-1, 1]) { P('ball', F, s * 0.045, 0.65, -0.095, 0.03, 0.03, 0.02, black); P('cyl', F, s * 0.2, 0.47, 0, 0.022, 0.2, 0.022, [0.36, 0.21, 0.1], 0, Q.z(-s * 1.1)); }
+  P('cone', F, 0, 0.615, -0.16, 0.042, 0.12, 0.042, [1, 0.5, 0.08], 0.45, Q.x(-Math.PI / 2));
+  for (let i = 0; i < 3; i++) P('ball', F, 0, 0.36 + i * 0.055, -0.145 + Math.abs(i - 1) * 0.008, 0.028, 0.028, 0.02, black);
+  P('cyl', F, 0, 0.535, 0, 0.2, 0.042, 0.2, red, 0.3);
+  P('cube', F, 0.07, 0.475, -0.105, 0.05, 0.11, 0.025, red, 0.3);
+  P('cyl', F, 0, 0.715, 0, 0.2, 0.02, 0.2, black); P('cyl', F, 0, 0.77, 0, 0.13, 0.1, 0.13, black); P('cyl', F, 0, 0.737, 0, 0.134, 0.025, 0.134, red, 0.3);
+}
+/* огоньки-гирлянда и звезда на ёлке */
+function treeLights(x, z, s) {
+  const cols = [[1, 0.2, 0.15], [0.2, 1, 0.35], [0.3, 0.55, 1], [1, 0.85, 0.15]], n = Math.round(30 * s);
+  for (let i = 0; i < n; i++) {
+    const t = i / n, a = t * Math.PI * 9, y = (0.55 + t * 2.1) * s, r = (0.9 - t * 0.72) * s;
+    GFX.part('ball', null, x + Math.cos(a) * r, y, z + Math.sin(a) * r, 0.065 * s, 0.065 * s, 0.065 * s, cols[i % 4], Math.floor(G.time * 2 + i * 0.5) % 3 ? 1 : 0.3);
+  }
+  GFX.part('gem', null, x, 3.08 * s, z, 0.3 * s, 0.38 * s, 0.1 * s, [1, 0.85, 0.2], 1, Q.y(G.time));
+}
+function drawSnowfall() {
+  const h = headWorld(), wrap = (v, c) => c + (((v - c + 7) % 14) + 14) % 14 - 7;
+  for (let i = 0; i < 280; i++) {
+    const x = wrap(WINTER.x + (i * 0.7548776662 % 1) * 42 + Math.sin(G.time * 0.7 + i) * 0.4, h[0]);
+    const z = wrap((i * 0.5698402909 % 1) * 42 + Math.cos(G.time * 0.6 + i * 1.7) * 0.4, h[2]);
+    const y = (((i * 0.3545 % 1) * 6 - G.time * (0.45 + (i % 5) * 0.08)) % 6 + 6) % 6;
+    if (y < 4.7 && houseAt([x, y, z])) continue;
+    const s = 0.022 + (i % 3) * 0.008;
+    GFX.part('gem', null, x, y, z, s, s, s, [0.95, 0.97, 1], 0.9);
+  }
+}
+function drawWinter() {
+  const P = GFX.part, W = WINTER.x, T = G.time;
+  FIRES.forEach((f, j) => {
+    const F = M4.frame(f.p, Q.y(f.yaw), 1);
+    for (let i = 0; i < 9; i++) {
+      const k = (T * (1.3 + (i % 3) * 0.4) + i * 0.37 + j) % 1, x = -0.28 + (i % 5) * 0.14;
+      P('cone', F, x + Math.sin(T * 9 + i) * 0.02, 0.22 + k * 0.3, 0.27, 0.14 * (1 - k) + 0.02, 0.25 * (1 - k) + 0.05, 0.03, i % 3 ? [1, 0.52, 0.06] : [1, 0.86, 0.22], 1);
+    }
+    for (let i = 0; i < 3; i++) P('cyl', F, -0.2 + i * 0.2, 0.15, 0.27, 0.07, 0.3, 0.05, [0.3, 0.17, 0.08], 0.2, Q.z(1.4 + i * 0.2));
+  });
+  treeLights(W + 3.6, 7.5, 1.6); treeLights(W + 5.6, 23.4, 0.8);
+  /* портал обратно */
+  for (let i = 0; i < 16; i++) { const a = T * 1.7 + i * 1.2, r = 0.1 + (i % 5) * 0.085; P('gem', null, W + Math.cos(a) * r, 1.05 + Math.sin(a) * r * 1.9, 24.6, 0.045, 0.075, 0.045, i % 3 ? [0.55, 0.85, 1] : [1, 1, 1], 1, Q.y(a)); }
+  /* монстр на зимней подставке, три монстра на пьедесталах, манекен */
+  const fur = FUR_COLORS[G.save.color];
+  const show = (i, head, yaw, extra) => {
+    const yq = Q.y(yaw), wave = clamp(Math.sin(T * 1.6 + i) * 2 + 0.6, 0, 1);
+    drawCat(Object.assign({ mon: i, color: fur, s: 1, head: { p: head, q: yq }, hands: showHands(i, head, yq), ext: wave, extA: wave, extB: 0, bite: wave, time: T + i }, extra));
+  };
+  show(G.term.look, [WSTAND[0], 1.05, WSTAND[2]], Math.PI / 2 + Math.sin(T * 0.6) * 0.5);
+  for (let k = 0; k < 3; k++) { const [x, y, z] = wPed(k); show(ELF + k, [x, y + 0.72, z], Math.PI + Math.sin(T * 0.6 + k) * 0.35); }
+  show(0, [W + 12.3, 0.88, 1.2], Math.PI / 2 + Math.sin(T * 0.5) * 0.8, { acc: G.save.accWear || 0b11011001, ext: 0 });
+  /* снеговики, лунки от лопаты, снежки в машину */
+  for (const m of G.snowmen) drawSnowman(m.p, m.yaw, Math.min(1, 0.4 + (T - m.born) * 1.5));
+  const g = G.snowGame;
+  if (g) { if (g.stage) drawSnowman(g.at, 0, 1, g.stage); else P('ball', null, g.at[0], 0.06, g.at[2], 0.2, 0.14, 0.2, [0.96, 0.98, 1], 0.25); }
+  for (const h of G.holes) {
+    P('cyl', null, h.p[0], h.p[1], h.p[2], 0.4, 0.008, 0.3, [0.46, 0.55, 0.78], 0.1, Q.y(h.r));
+    P('ball', null, h.p[0] + Math.cos(h.r) * 0.24, 0.02, h.p[2] + Math.sin(h.r) * 0.24, 0.18, 0.09, 0.16, [0.94, 0.96, 1], 0.2);
+  }
+  for (const b of G.balls) {
+    if (b.t < 0) continue;
+    const k = Math.min(1, b.t / 0.55), p = V.lerp(b.from, [MACHINE[0], 0.85, MACHINE[2]], k);
+    P('ball', null, p[0], p[1] + Math.sin(k * Math.PI) * 0.6, p[2], 0.11, 0.11, 0.11, [0.96, 0.98, 1], 0.35);
+  }
+  const spin = G.gear * (T < G.machineAt ? 4 : 1);
+  drawGear(MACHINE[0] + 0.45, 0.36, MACHINE[2] - 0.28, 0.14, spin); drawGear(MACHINE[0] + 0.45, 0.3, MACHINE[2] + 0.05, 0.1, -spin * 1.4 + 0.4); drawGear(MACHINE[0] + 0.45, 0.36, MACHINE[2] + 0.34, 0.12, spin);
+  drawSnowfall();
+}
+/* синий портал в главном лобби: вихрь и снежок сверху */
+function drawWPortal() {
+  const P = GFX.part, x = WPORTAL.x + 0.09, z = WPORTAL.z;
+  for (let i = 0; i < 16; i++) { const a = G.time * 1.4 + i * 1.2, r = 0.1 + (i % 5) * 0.085; P('gem', null, x, 1.05 + Math.sin(a) * r * 1.9, z + Math.cos(a) * r, 0.045, 0.075, 0.045, i % 3 ? [0.55, 0.85, 1] : [1, 1, 1], 1, Q.x(a)); }
+  for (let i = 0; i < 36; i++) {
+    const k = (G.time * (0.22 + (i % 4) * 0.05) + i * 0.618) % 1;
+    P('gem', null, WPORTAL.x + 0.1 + (i * 0.37 % 1) * 0.7, 2.55 - k * 2.5, z - 0.85 + (i * 0.713 % 1) * 1.7 + Math.sin(G.time + i) * 0.05, 0.022, 0.022, 0.022, [0.95, 0.97, 1], 0.9);
+  }
+}
+
+/* ---------- панели зимы ---------- */
+const WTAGS = [0, 1, 2, 3].map(k => ({ name: '', head: { p: k < 3 ? [WINTER.x - 2.6 + k * 2.6, 1.22, -14.6] : [WSTAND[0], 1.05, WSTAND[2]] }, s: 1, fallenUntil: 0, weakUntil: 0 }));
+function winterTags() {
+  WTAGS.forEach((t, k) => {
+    const i = k < 3 ? ELF + k : G.term.look, m = MONSTERS[i];
+    t.name = m.name + (owns(i) ? (G.save.mon === i ? ' · это ты' : ' · подойди') : m.price ? ` · ${fmt(m.price)} ❄` : ` · с ${m.lv} ур.`);
+  });
+  return WTAGS;
+}
+const WINTER_PANELS = ['wrecords', 'wterm', 'wmachine', 'wflakes', 'wacc', 'wmon', 'wslobby', 'wsleft', 'wsright', 'wsmid', 'wsexit', 'wshelp'];
+function makeWinterPanels() {
+  const P = G.panels, W = WINTER.x;
+  P.wrecords = new Panel('wrecords', 1.9, 1.45, 760, paintRecords, [W - 6.68, 1.45, 19.5], Math.PI / 2);
+  P.wterm = new Panel('wterm', 1.6, 1.2, 768, p => paintLook(p, 'Подойди к подставке справа'), [W + 6.68, 1.15, 16.9], -Math.PI / 2);
+  P.wmachine = new Panel('wmachine', 1.1, 0.7, 550, p => {
+    const w = p.cw;
+    p.base('СНЕГ → БОЛТЫ');
+    p.text(`Снега в мешке: ${G.save.snow} из ${winterBag()}`, w / 2, 118, 30, '#bfe6ff');
+    p.text('1 снег = 1 болт · у машины жми грип', w / 2, 164, 24, '#c9b8ff');
+    p.btn('throw', 40, 200, w - 80, 100, 'КИНУТЬ ВЕСЬ СНЕГ', () => throwSnow(Infinity), { disabled: !G.save.snow, fill: '#1f7f9d' });
+  }, [W - 13.17, 1.45, MACHINE[2]], Math.PI / 2);
+  P.wflakes = new Panel('wflakes', 1.5, 1.2, 750, p => {
+    const sv = G.save, w = p.cw, swap = G.wshop === 'swap';
+    p.base('ЛАВКА СНЕЖИНОК');
+    p.text(`❄ ${fmt(sv.flakes)}  ·  Снег ${sv.snow}/${winterBag()}  ·  Болты ${fmt(sv.coins)}`, w / 2, 112, 28, '#bfe6ff');
+    p.btn('tswap', 40, 140, w / 2 - 55, 70, 'ОБМЕН', () => { G.wshop = 'swap'; }, { active: swap });
+    p.btn('tbags', w / 2 + 15, 140, w / 2 - 55, 70, 'МЕШКИ', () => { G.wshop = 'bags'; }, { active: !swap });
+    if (swap) {
+      const n = Math.floor(sv.snow / 10), m = Math.floor(sv.coins / 100);
+      p.btn('s1', 40, 236, 325, 80, '10 снега → 1 ❄', () => snowToFlakes(1), { disabled: !n, size: 28 });
+      p.btn('sall', 385, 236, 325, 80, `ВЕСЬ СНЕГ → ${fmt(n)} ❄`, () => snowToFlakes(Infinity), { disabled: !n, size: 28 });
+      p.btn('b1', 40, 340, 325, 80, '100 болтов → 10 ❄', () => boltsToFlakes(1), { disabled: m < 1, size: 28 });
+      p.btn('b10', 385, 340, 325, 80, '1 000 → 100 ❄', () => boltsToFlakes(10), { disabled: m < 10, size: 28 });
+      p.btn('ball', 40, 444, w - 80, 80, `ВСЕ БОЛТЫ → ${fmt(m * 10)} ❄`, () => boltsToFlakes(Infinity), { disabled: !m, size: 30 });
+    } else WBAGS.forEach((b, i) => {
+      const own = i <= sv.wbag;
+      p.btn('wb' + i, 40, 226 + i * 70, w - 80, 62, `${b.name.toUpperCase()} (${b.cap})  ·  ${own ? (i === sv.wbag ? 'СЕЙЧАС' : 'есть') : b.price + ' ❄'}`, () => buyWBag(i),
+        { disabled: own, size: 28, fill: sv.flakes >= b.price ? '#1f7f4d' : '#5a4a80', ring: i === sv.wbag ? '#3dff8b' : null });
+    });
+  }, [W - 10, 1.15, 2.07], Math.PI);
+  P.wacc = new Panel('wacc', 1.6, 1.2, 768, p => {
+    const sv = G.save, w = p.cw;
+    p.base('АКСЕССУАРЫ');
+    p.text(`Снежинки: ${fmt(sv.flakes)} ❄`, w / 2, 112, 32, '#bfe6ff');
+    ACCESSORIES.forEach((a, i) => {
+      const bit = 1 << i, own = sv.accOwn & bit, on = sv.accWear & bit, x = 24 + (i % 3) * 244, y = 142 + Math.floor(i / 3) * 126;
+      p.btn('a' + i, x, y, 232, 114, '', () => buyAcc(i), { fill: on ? '#1f7f4d' : own ? '#4d2f8f' : sv.flakes >= a.price ? '#1f6f8d' : '#453d5e', ring: on ? '#3dff8b' : null });
+      p.text(a.name, x + 116, y + 40, 26, '#fff', 'center', 220);
+      p.text(on ? 'НАДЕТО' : own ? 'надеть' : `${a.price} ❄`, x + 116, y + 80, 30, '#ffd36b');
+    });
+    p.text('Нажми ещё раз, чтобы снять', w / 2, p.ch - 34, 24, '#c9b8ff');
+  }, [W + 13.17, 1.2, -0.9], -Math.PI / 2);
+  P.wmon = new Panel('wmon', 1.5, 1.34, 750, p => {
+    const sv = G.save, w = p.cw;
+    p.base('МОНСТРЫ ЗА ❄');
+    p.text(`Снежинки: ${fmt(sv.flakes)} ❄`, w / 2, 108, 30, '#bfe6ff');
+    [ELF, DEER, SANTA].forEach((i, k) => {
+      const m = MONSTERS[i], y = 134 + k * 174, own = sv.owned.includes(i), on = sv.mon === i;
+      p.rect(24, y, w - 48, 164, 18, 'rgba(255,255,255,0.08)');
+      p.text(m.name, 44, y + 36, 36, '#ffd36b', 'left', 320);
+      p.btn('m' + i, w - 340, y + 10, 302, 56, on ? 'ЭТО ТЫ' : own ? 'НАДЕТЬ' : `КУПИТЬ ${fmt(m.price)} ❄`, () => buyMonster(i), { disabled: on, size: 28, fill: own || sv.flakes >= m.price ? '#1f7f4d' : '#5a4a80' });
+      p.wrap(m.desc, w / 2, y + 94, w - 90, 23, '#fff', 30);
+    });
+  }, [W + 4.17, 1.35, -12], -Math.PI / 2);
+  for (const n of ['wterm', 'wmachine', 'wflakes', 'wacc', 'wmon']) P[n].clickable = true;
+
+  const sign = (name, w, h, lines, pos, yaw) => {
+    P[name] = new Panel(name, w, h, Math.round(w * 320), p => {
+      p.rect(3, 3, p.cw - 6, p.ch - 6, 26, 'rgba(10,24,48,0.95)', '#8fd0ff', 5);
+      const step = (p.ch - 24) / lines.length;
+      lines.forEach(([t, size, col], i) => p.text(t, p.cw / 2, 12 + step * (i + 0.5), size, col));
+    }, pos, yaw);
+  };
+  sign('wslobby', 2.0, 0.45, [['ЗИМНЕЕ ЛОББИ', 56, '#bfe6ff']], [W, 2.9, 13.93], Math.PI);
+  sign('wsleft', 1.9, 0.55, [['СНЕЖИНКИ ❄', 52, '#bfe6ff'], ['обмен · мешки · машина', 30, '#fff']], [W - 6.44, 2.8, -0.9], Math.PI / 2);
+  sign('wsright', 1.9, 0.5, [['АКСЕССУАРЫ', 58, '#ffd36b']], [W + 6.44, 2.75, -0.9], -Math.PI / 2);
+  sign('wsmid', 2.2, 0.5, [['МОНСТРЫ ЗА ❄', 56, '#ff9a9a']], [W, 2.85, -8.43], 0);
+  sign('wsexit', 1.3, 0.32, [['В ЛОББИ', 60, '#bfe6ff']], [W, 2.45, 24.64], Math.PI);
+  sign('wshelp', 1.9, 1.4, [['КАК ИГРАТЬ ЗИМОЙ', 40, '#ffd36b'], ['Выйди из домика: идёт снег', 30], ['Лопата копает снег', 30], ['Грип (ВЗЯТЬ) по снегу: снеговик', 30], ['Один снеговик = 100 снега', 30], ['10 снега = 1 ❄', 30, '#bfe6ff'], ['100 болтов = 10 ❄', 30, '#bfe6ff']], [W + 3.1, 1.45, 14.34], 0);
+  /* снеговик: кольцо с зелёной дугой и отдельная стрелка поверх */
+  P.snowring = new Panel('snowring', 1, 1, 512, p => {
+    const c = p.c, g = G.snowGame;
+    if (!g) return;
+    c.beginPath(); c.arc(256, 256, 250, 0, 7); c.fillStyle = 'rgba(10,24,48,0.86)'; c.fill();
+    c.lineWidth = 46; c.strokeStyle = 'rgba(255,255,255,0.16)'; c.beginPath(); c.arc(256, 256, 205, 0, 7); c.stroke();
+    const a = g.zone - Math.PI / 2, half = SNOW_SIZE[g.stage] / 2;
+    c.strokeStyle = '#35e070'; c.beginPath(); c.arc(256, 256, 205, a - half, a + half); c.stroke();
+    p.text(`Снеговик: ${g.stage} из 3`, 256, 208, 38, '#bfe6ff');
+    p.text('Жми в зелёном!', 256, 268, 32, '#fff');
+    p.text(g.msg, 256, 320, 30, g.msg[0] === 'М' ? '#ff9a9a' : '#8ff0c0');
+  });
+  P.snowarrow = new Panel('snowarrow', 1, 1, 256, p => {
+    const c = p.c;
+    /* стрелка короткая, чтобы не закрывать надпись в середине */
+    c.beginPath(); c.moveTo(128, 2); c.lineTo(147, 38); c.lineTo(134, 35); c.lineTo(134, 48); c.lineTo(122, 48); c.lineTo(122, 35); c.lineTo(109, 38); c.closePath();
+    c.fillStyle = '#ffd36b'; c.fill(); c.lineWidth = 5; c.strokeStyle = '#5a3a00'; c.stroke();
+  });
+  P.snowring.visible = P.snowarrow.visible = false;
+}
+/* игра снеговика висит прямо перед глазами */
+function placeSnowGame() {
+  const P = G.panels, g = G.snowGame;
+  P.snowring.visible = P.snowarrow.visible = !!g;
+  if (!g) return;
+  const size = isVR() ? 0.34 : 0.62;
+  stick(P.snowring, 0.62, size, size, 0, -0.06);
+  stick(P.snowarrow, 0.615, size, size, 0, -0.06, -g.a);
 }
 
 /* Главный файл: управление (VR и экран), движение, добыча, бой, сеть, отрисовка */
@@ -2154,6 +3640,7 @@ const In = {
   btn: [{}, {}], was: [{}, {}], move: [0, 0], turn: 0, lift: 0, jump: false
 };
 Object.assign(G, {
+  swimming: false, swimUp: 0, swimHand: [null, null],
   labels: [], plates: [], banSent: {}, prevHand: [], coinSound: 0, fed: 0, fedUntil: 0, admAt: 0, loopT: 0, hudKey: '', hudLines: [],
   tap: null, turnLatch: false, needSpawn: false, hfov: 1.2, vfov: 1.2
 });
@@ -2199,31 +3686,47 @@ function teleport(x, z, yaw) {
 }
 const toLobby = () => teleport(SPAWN[0], SPAWN[2], 0);
 const toSandbox = () => teleport(ARENA.spawn[0], ARENA.spawn[2], 0);
-/* выбитый появляется там же: в песочнице на старте, иначе в лобби */
-function respawn() { if (G.zone === 'sandbox') toSandbox(); else toLobby(); }
-const zoneAt = p => p[0] > ARENA.edge ? 'sandbox' : 'main';
-const inBounds = h => h[1] > -10 && h[1] < 10 && (zoneAt(h) === 'sandbox'
-  ? Math.abs(h[0] - ARENA.x) < 11 && Math.abs(h[2]) < 11 : Math.abs(h[0]) < 12 && h[2] > -9 && h[2] < 31);
+const toWinter = () => teleport(WINTER.spawn[0], WINTER.spawn[2], 0);
+/* выбитый появляется там же: в песочнице на старте, зимой в зимнем лобби, иначе в лобби */
+function respawn() { if (G.zone === 'sandbox') toSandbox(); else if (G.zone === 'winter') toWinter(); else toLobby(); }
+const zoneAt = p => p[0] > ARENA.edge ? 'sandbox' : p[0] < WINTER.edge ? 'winter' : 'main';
+const inBounds = h => {
+  const z = zoneAt(h);
+  if (h[1] < -10 || h[1] > 10) return false;
+  if (z === 'sandbox') return Math.abs(h[0] - ARENA.x) < 11 && Math.abs(h[2]) < 11;
+  if (z === 'winter') return Math.abs(h[0] - WINTER.x) < 22 && h[2] > -23 && h[2] < 30;
+  return Math.abs(h[0]) < 12 && h[2] > -13 && h[2] < 89;
+};
 /* порталы, кирка на входе в шахту и монстры на подставках */
 function checkZone() {
   let h = headWorld();
-  if (zoneAt(h) === 'main') {
-    if (h[0] < PORTAL.x + 0.72 && Math.abs(h[2] - PORTAL.z) < 0.6 && h[1] < 2.3) toSandbox();
-  } else if (h[2] > 8.3 && Math.abs(h[0] - ARENA.x) < 0.8 && h[1] < 2.3) teleport(PORTAL.x + 1.5, PORTAL.z, -Math.PI / 2);
+  const from = zoneAt(h), door = (x, z) => h[0] < x + 0.72 && Math.abs(h[2] - z) < 0.6 && h[1] < 2.3;
+  if (from === 'main') {
+    if (door(PORTAL.x, PORTAL.z)) toSandbox();
+    else if (door(WPORTAL.x, WPORTAL.z)) toWinter();
+  } else if (from === 'sandbox') {
+    if (h[2] > 8.3 && Math.abs(h[0] - ARENA.x) < 0.8 && h[1] < 2.3) teleport(PORTAL.x + 1.5, PORTAL.z, -Math.PI / 2);
+  } else if (h[2] > 24.1 && h[2] < 25 && Math.abs(h[0] - WINTER.x) < 0.75 && h[1] < 2.3) teleport(WPORTAL.x + 1.5, WPORTAL.z, -Math.PI / 2);
   h = headWorld();
   const zone = zoneAt(h);
   if (zone !== G.zone) {
     dropAll();
     G.zone = zone;
     G.hyA = G.hyB = false; G.ext = G.extA = G.extB = 0; G.biteT = 0; clearStun();
-    G.pick = G.inMine = false; G.pedestal = -1; G.kills = 0;
+    G.pick = G.inMine = G.shovel = false; G.pedestal = G.wstand = -1; G.kills = 0; G.snowGame = null;
     SFX.play('portal'); G.tapTarget = null;
     if (zone === 'sandbox') {
       toast('Подойди к монстру на подставке и стань им!', 'zone');
       if (!isVR()) toast('Чтобы ударить: тапни по боту или жми КУРОК', 'how');
       toast(isVR() ? 'Грипом хватай котов и кидай!' : 'Кнопка ВЗЯТЬ: схватить кота, ещё раз: бросить', 'grab');
+    } else if (zone === 'winter') {
+      toast('Зима! Выйди из домика на снег', 'zone');
+      toast('Копай, лепи снеговиков и копи ❄', 'how');
     } else toast('Ты в лобби', 'lobby');
   }
+  if (zone === 'winter') { winterStand(); return; }
+  /* перед закрытой дверью шахты объясняем, с какого уровня пустит */
+  if (zone === 'main' && h[1] < -3.2) for (const g of GATES) if (G.save.lv < g.lv && Math.abs(h[0]) < 1.6 && Math.abs(h[2] - g.z) < 1.1) toast(`${g.name}: откроется на ${g.lv} уровне`, 'gate' + g.lv);
   const inMine = zone === 'main' && Math.abs(h[0]) < 10 && h[2] > (G.inMine ? 9.6 : 10.1);
   if (inMine !== G.inMine) {
     G.inMine = inMine;
@@ -2269,17 +3772,24 @@ function handPush() {
 function locomote(dt) {
   if (carried(dt) || dragged(dt)) return;
   const A = G.admin;
-  const fallen = G.time < G.status.fallenUntil, weak = G.time < G.status.weakUntil;
+  /* лежит, спит, смотрит на рыбку или лепит снеговика: с места не сойти */
+  const fallen = helpless() || !!G.snowGame, weak = G.time < G.status.weakUntil, sl = pace(G.status);
   const run = weak ? 0.35 : A.run;
+  const swim = inRiver(headWorld()) && !(A.fly || A.fast);
+  if (swim !== G.swimming) {
+    G.swimming = swim;
+    if (swim) { SFX.play('splash'); spark([headWorld()[0], RIVER.top + 0.1, headWorld()[2]], [0.6, 0.85, 1], 22, 2.4); toast('Плыви на тот берег!', 'swim'); }
+  }
   const yaw = Q.yaw(headQ());
   const mx = fallen ? 0 : In.move[0], mz = fallen ? 0 : In.move[1];
   if (!fallen && (A.fly || A.fast)) {
     const look = Q.rot(headQ(), [0, 0, -1]), right = Q.rot(Q.y(yaw), [1, 0, 0]);
     const v = V.add(V.add(V.mul(look, -mz), V.mul(right, mx)), [0, In.lift, 0]);
     G.vel = [0, 0, 0]; G.grounded = false; resetHands();
-    moveBody(V.mul(v, (A.fast ? 9 : 3) * (weak ? 0.35 : 1) * dt));
+    moveBody(V.mul(v, (A.fast ? 9 : 3) * (weak ? 0.35 : 1) * sl * dt));
     return;
   }
+  if (swim) { swimStep(dt, mx, mz, yaw, sl, fallen); return; }
   const walking = !!(mx || mz);
   if (walking || fallen) G.hp = [{}, {}];
   const push = walking || fallen || !isVR() ? null : handPush();
@@ -2287,8 +3797,8 @@ function locomote(dt) {
   if (push) {
     const len = V.len(push);
     move = len > 0.25 ? V.mul(push, 0.25 / len) : push;
-    if (weak) {
-      const slow = [move[0] * 0.35, move[1] * 0.5, move[2] * 0.35];
+    if (weak || sl < 1) {
+      const slow = weak ? [move[0] * 0.35, move[1] * 0.5, move[2] * 0.35] : [move[0] * sl, move[1] < 0 ? move[1] : move[1] * sl, move[2] * sl];
       for (const st of G.hp) if (st.p) st.p = V.sub(st.p, V.sub(move, slow));
       move = slow;
     }
@@ -2307,7 +3817,7 @@ function locomote(dt) {
     if (In.jump && !isVR() && G.grounded && !weak && !fallen) G.vel = [G.vel[0], 4.2 * Math.sqrt(run), G.vel[2]];
     G.vel = [G.vel[0], Math.max(-10, G.vel[1] - 9.8 * dt), G.vel[2]];
     move = V.mul(G.vel, dt);
-    if (walking) move = V.add(move, V.mul(Q.rot(Q.y(yaw), [mx, 0, mz]), 1.9 * run * dt));
+    if (walking) move = V.add(move, V.mul(Q.rot(Q.y(yaw), [mx, 0, mz]), 1.9 * run * sl * dt));
   }
   const normals = moveBody(move);
   G.grounded = false;
@@ -2321,6 +3831,28 @@ function locomote(dt) {
   if (walking && wall && G.grounded && !weak) G.vel = [G.vel[0], 3.3, G.vel[2]]; /* запрыгнуть на ступеньку */
   /* на стене без опоры снизу потихоньку сползаем */
   if (push && !G.grounded && G.hp.every(st => !st.p || Math.abs(st.n[1]) < 0.4)) for (const st of G.hp) if (st.p) st.p = V.add(st.p, [0, -0.25 * dt, 0]);
+}
+
+/* река: вода держит на плаву и сносит вбок, гребок лапой толкает вперёд, у берега можно выбраться */
+function swimStep(dt, mx, mz, yaw, sl, stuck) {
+  const s = G.admin.body, head = headWorld(), k = Math.exp(-2.6 * dt);
+  let vx = G.vel[0] * k, vz = G.vel[2] * k;
+  [0, 1].forEach(h => {
+    const rel = V.mul(V.sub(In.hands[h].p, In.head.p), G.admin.arm * s), now = Q.rot(rigQ(), rel), was = G.swimHand[h];
+    G.swimHand[h] = now;
+    if (!isVR() || stuck || !was || handWorld(h)[1] > RIVER.top + 0.3 * s) return;
+    const d = V.sub(now, was);
+    if (V.len(d) / dt > 0.5) { vx -= d[0] * 2.2; vz -= d[2] * 2.2; if (Math.random() < dt * 5) spark([handWorld(h)[0], RIVER.top + 0.05, handWorld(h)[2]], [0.6, 0.85, 1], 5, 1.4); }
+  });
+  const speed = Math.hypot(vx, vz);
+  if (speed > 3) { vx *= 3 / speed; vz *= 3 / speed; }
+  const float = clamp((RIVER.top + 0.35 * s - head[1]) * 4, -1.4, 1.1), up = G.time < G.swimUp ? 2.6 : float;
+  const vy = G.vel[1] + (up - G.vel[1]) * Math.min(1, dt * 6);
+  G.vel = [vx, vy, vz];
+  const walk = V.mul(Q.rot(Q.y(yaw), [mx, 0, mz]), 1.3 * sl);
+  const normals = moveBody(V.mul([vx + walk[0] + 0.25, vy, vz + walk[2]], dt));
+  G.grounded = false; G.armTouch = false; G.armHist = []; G.hp = [{}, {}];
+  if ((mx || mz || Math.hypot(vx, vz) > 0.4) && normals.some(n => Math.abs(n[1]) < 0.75 && Math.abs(n[2]) > 0.4)) G.swimUp = G.time + 0.3;
 }
 
 /* ---------- кнопки на панелях ---------- */
@@ -2344,6 +3876,7 @@ function handleTap(tap) {
   const o = headWorld(), d = Q.rot(headQ(), V.norm([nx * Math.tan(G.hfov / 2), ny * Math.tan(G.vfov / 2), -1]));
   const best = rayPanels(o, d, 8);
   if (best) { if (best.btn) press(best.panel, best.btn); return; }
+  if (G.snowGame) { pressSnow(); return; }
   Scr.punch = 0.25; Scr.tapTrigger = 0.2;
   const foe = rayTarget(o, d, 2.6);
   G.tapTarget = foe; G.tapUntil = G.time + 0.3;
@@ -2410,12 +3943,13 @@ function interact() {
 
 /* ---------- способности монстров ---------- */
 function abilities(dt, blocked) {
-  const w = G.pick ? 'pick' : MONSTERS[myMon()].w;
-  const fallen = G.time < G.status.fallenUntil;
+  const w = G.pick ? 'pick' : G.shovel || G.snowGame ? 'shovel' : MONSTERS[myMon()].w;
+  const fallen = helpless();
   const hold = [0, 1].map(h => !fallen && down(h, 'trigger') && !blocked[h]);
   const tap = [0, 1].map(h => !fallen && pressed(h, 'trigger') && !blocked[h]);
   const trig = hold[0] || hold[1], click = tap[0] || tap[1];
-  G.ext = approach(G.ext, trig && !G.pick ? 1 : 0, dt * 7);
+  /* рыбка показывается из лапы сама, пока колдует */
+  G.ext = approach(G.ext, (w === 'fish' ? G.time < G.fishUntil : trig && !G.pick && !G.shovel) ? 1 : 0, dt * 7);
   if (w === 'hybrid' && !fallen) {
     if (pressed(1, 'a')) { G.hyA = !G.hyA; G.hyB = false; SFX.play('saw'); }
     if (pressed(1, 'b')) { G.hyB = !G.hyB; G.hyA = false; SFX.play('slash'); }
@@ -2432,18 +3966,20 @@ function abilities(dt, blocked) {
   const special = !fallen && pressed(1, 'a');
   if (w === 'hook' && (tap[1] || special)) fireHook();
   if (w === 'grab' && (click || special)) squeeze();
+  powersByButtons(w, click, special);
   G.biteT = Math.max(0, G.biteT - dt);
   G.bite = G.biteT > 0 ? Math.sin((1 - G.biteT / 0.4) * Math.PI) : 0;
   G.loopT -= dt;
   if (G.loopT <= 0) {
-    if ((w === 'saw' && G.ext > 0.6) || G.extA > 0.6) { SFX.play('saw'); G.loopT = 0.18; }
-    else if (w === 'stun' && G.ext > 0.6) { SFX.play('zap'); G.loopT = 0.12; }
+    /* копья рыцаря не жужжат: пила только у Жестянки и Полужести */
+    if ((w === 'saw' && G.ext > 0.6) || (w === 'hybrid' && G.extA > 0.6)) { SFX.play('saw'); G.loopT = 0.18; }
+    else if ((w === 'stun' || w === 'zap2') && G.ext > 0.6) { SFX.play('zap'); G.loopT = 0.12; }
     else if (w === 'drill' && G.ext > 0.6) { SFX.play('drill'); G.loopT = 0.16; }
   }
 }
 
 /* ---------- бой ---------- */
-const BURST = [null, [0.55, 0.6, 0.68], [0.26, 0.11, 0.36], [0.46, 0.45, 0.5], [0.46, 0.45, 0.5], [0.82, 0.08, 0.1], [0.46, 0.29, 0.17], [0.12, 0.12, 0.2], [0.2, 0.42, 0.52], [0.97, 0.52, 0.12], [0.9, 0.07, 0.05]];
+const BURST = [null, [0.55, 0.6, 0.68], [0.26, 0.11, 0.36], [0.46, 0.45, 0.5], [0.46, 0.45, 0.5], [0.82, 0.08, 0.1], [0.46, 0.29, 0.17], [0.12, 0.12, 0.2], [0.2, 0.42, 0.52], [0.97, 0.52, 0.12], [0.9, 0.07, 0.05], [0.95, 0.95, 0.92], [0.25, 0.85, 1], [0.13, 0.1, 0.18], [0.2, 0.65, 0.25], [0.55, 0.35, 0.2], [0.86, 0.07, 0.09]];
 const burstColor = (mon, color) => BURST[mon] || FUR_COLORS[color];
 const bodyOf = t => [t.head.p[0], t.head.p[1] - 0.36 * t.s, t.head.p[2]];
 const targets = () => [...G.bots.filter(b => G.time > b.deadUntil), ...G.players.values(), ...G.beasts.filter(b => G.time > b.deadUntil)];
@@ -2464,7 +4000,7 @@ function hitTarget(t, effect, dmg = 4) {
 }
 function clearStun() { Object.assign(G.stun, { id: null, t: 0, stage: 0, miss: 0 }); }
 function combat(dt) {
-  if (G.time < G.status.fallenUntil || G.pick) { clearStun(); return; }
+  if (helpless() || G.pick || G.shovel || G.snowGame) { clearStun(); return; }
   const mon = myMon(), w = MONSTERS[mon].w, s = G.admin.body;
   /* в VR зажатый грип значит «хватаю»: молот и топор в это время не бьют */
   const reaching = isVR() && G.zone === 'sandbox' && down(1, 'grip') && (w === 'hammer' || w === 'axe' || w === 'hybrid');
@@ -2513,7 +4049,8 @@ function hurtMe(effect, by) {
     Net.send({ t: 'boom', p, m: mon, c: G.save.color, k: pop ? 1 : 0 });
     dropAll(); respawn(); S.safeUntil = G.time + 3; S.fallenUntil = S.weakUntil = 0;
     SFX.play(pop ? 'pop' : 'boom'); toast(by + (pop ? ' надул и лопнул тебя!' : G.zone === 'sandbox' ? ' выбил тебя! Ты на старте' : ' выбил тебя! Ты снова в лобби'));
-  } else if (effect === 'fall') { S.fallenUntil = G.time + 2; SFX.play('zap'); toast('Шокер! Ты упал на 2 секунды'); }
+  } else if (effect === 'scratch') { S.fallenUntil = G.scratchUntil = G.time + SCRATCH_TIME; release(false); SFX.play('slash'); toast(by + ': эльфики поцарапали тебя!'); }
+  else if (effect === 'fall') { S.fallenUntil = G.time + 2; SFX.play('zap'); toast('Шокер! Ты упал на 2 секунды'); }
   else if (effect === 'weak') { S.fallenUntil = 0; S.weakUntil = G.time + 5; SFX.play('zap'); toast('Ты ослаблен: 5 секунд не побегаешь'); }
 }
 
@@ -2558,10 +4095,11 @@ function updateBot(b, dt) {
   if (b.held || b.hooked) return;
   if (b.air) { flyBot(b, dt); return; }
   let move = 0;
-  if (G.time >= b.fallenUntil) {
+  if (G.time < b.openingUntil && b.openingAt) b.head.q = Q.y(Math.atan2(b.head.p[0] - b.openingAt[0], b.head.p[2] - b.openingAt[2]));
+  if (G.time >= b.fallenUntil && !(G.time < b.hypnoUntil) && !(G.time < b.openingUntil)) {
     const [tx, tz] = b.path[(b.way + 1) % b.path.length];
     const dx = tx - b.head.p[0], dz = tz - b.head.p[2], d = Math.hypot(dx, dz);
-    const speed = G.time < b.weakUntil ? 0.2 : 0.8;
+    const speed = (G.time < b.weakUntil ? 0.2 : 0.8) * pace(b);
     if (d < 0.15) { b.way = (b.way + 1) % b.path.length; b.stray = 0; }
     else {
       const x = b.head.p[0] + dx / d * speed * dt, z = b.head.p[2] + dz / d * speed * dt;
@@ -2575,7 +4113,7 @@ function updateBot(b, dt) {
   poseBot(b, move);
 }
 function affectBot(b, effect) {
-  if (effect === 'ko') { burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof'); b.deadUntil = G.time + b.again; b.fallenUntil = b.weakUntil = b.puff = b.stray = 0; b.held = b.hooked = false; b.air = null; }
+  if (effect === 'ko') { burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof'); b.deadUntil = G.time + b.again; b.fallenUntil = b.weakUntil = b.puff = b.stray = b.hypnoUntil = b.sleepUntil = b.slowUntil = b.scaredUntil = b.openingUntil = b.clawUntil = 0; b.held = b.hooked = false; b.air = null; }
   else if (effect === 'fall') b.fallenUntil = G.time + 2;
   else { b.fallenUntil = 0; b.weakUntil = G.time + 5; }
 }
@@ -2619,16 +4157,21 @@ function feed(it) {
 }
 function grabbing() {
   grabUpdate();
+  winterGrab();
   const reach = isVR() ? 0.28 * Math.max(1, G.admin.body) : 1.4;
   for (const h of [0, 1]) {
     /* отпустил над машиной — сдал, в другом месте — в мешок */
-    if (!down(h, 'grip')) { for (const it of G.items) if (it.held === h && !it.gone) { if (overMachine(it.p)) feed(it); else collect(it); } continue; }
-    if (G.time < G.status.fallenUntil || (G.grab && G.grab.hand === h)) continue;
+    if (!down(h, 'grip')) { G.took[h] = false; for (const it of G.items) if (it.held === h && !it.gone) { if (overMachine(it.p)) feed(it); else collect(it); } continue; }
+    /* одно нажатие — один кристалл, чтобы дождь админа нельзя было сгрести пачкой */
+    if (G.took[h] || helpless() || (G.grab && G.grab.hand === h)) continue;
     const p = handWorld(h);
+    let best = null, near = reach;
     for (const it of G.items) {
-      if (it.gone || it.held >= 0 || V.dist(it.p, p) > reach) continue;
-      if (G.items.some(o => o.held === h && !o.gone)) collect(it); else { it.held = h; SFX.play('grab'); }
+      if (it.gone || it.held >= 0) continue;
+      const d = V.dist(it.p, p);
+      if (d <= near) { best = it; near = d; }
     }
+    if (best) { best.held = h; G.took[h] = true; SFX.play('grab'); }
   }
   G.items = G.items.filter(it => !it.gone);
 }
@@ -2667,7 +4210,7 @@ function mining(dt) {
   /* скорость считаем в координатах комнаты, чтобы ходьба не считалась за удар */
   const cur = [0, 1].map(h => V.add(In.hands[h].p, Q.rot(In.hands[h].q, [0, 0, h === 1 && G.pick ? -0.4 : 0])));
   const speed = cur.map((p, h) => G.prevHand[h] ? V.dist(p, G.prevHand[h]) / dt : 0);
-  G.prevHand = cur;
+  G.prevHand = cur; G.handSpeed = speed;
   if (!isVR() || G.time < G.status.fallenUntil) return;
   const s = G.admin.body, k = Math.max(1, s);
   if (G.pick) {
@@ -2722,7 +4265,8 @@ function updateSparks(dt) {
 function removePlayer(id) { if (G.players.delete(id)) dirty('computer', 'admin'); }
 function clearPlayers() { G.players.clear(); G.netBans.clear(); dirty('computer', 'admin'); }
 const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
-const readPose = a => nums(a, 7) ? { p: a.slice(0, 3).map(v => clamp(v, -60, 60)), q: a.slice(3) } : null;
+/* мир тянется от зимней деревни (x −80) до рубиновой шахты (z 86) */
+const readPose = a => nums(a, 7) ? { p: a.slice(0, 3).map(v => clamp(v, -100, 100)), q: a.slice(3) } : null;
 const int = (v, max) => clamp(v | 0, 0, max);
 const unit = v => clamp(+v || 0, 0, 1);
 async function onNet(m) {
@@ -2748,7 +4292,12 @@ async function onNet(m) {
     /* кого держит, кто держит его, кого надувает и где его крюк */
     const str = v => typeof v === 'string' ? v.slice(0, 16) : '';
     p.g = str(m.g); p.gh = int(m.gh, 1); p.hb = str(m.hb); p.pi = str(m.pi); p.pp = unit(m.pp); p.ph = !!m.ph;
-    p.hook = nums(m.hk, 3) ? m.hk.map(v => clamp(v, -60, 60)) : null;
+    p.hook = nums(m.hk, 3) ? m.hk.map(v => clamp(v, -100, 100)) : null;
+    /* аксессуары, лопата, испуг, сон, шипение, кто зачарован и чьи эльфики бегают */
+    p.ac = int(m.ac, 511); p.sv = !!m.sv; p.sc = !!m.sc; p.zz = !!m.zz; p.hs = !!m.hs;
+    const hy = str(m.hy); if (hy && !p.hy) p.hyAt = G.time; p.hy = hy;
+    p.kit = Array.isArray(m.kt) ? m.kt.slice(0, 3).filter(k => nums(k, 4)).map(k => ({ p: k.slice(0, 3).map(v => clamp(v, -100, 100)), yaw: k[3] })) : null;
+    castsSeen(p, m, head.p);
     if (p.g === G.save.id) { grabbedBy(p, p.gh); if (G.heldBy && G.heldBy.id === id) G.heldBy.hand = p.gh; }
     else if (G.heldBy && G.heldBy.id === id) G.heldBy = null;
     p.ext = unit(m.e); p.extA = unit(m.ea); p.extB = unit(m.eb); p.bite = unit(m.b); p.pick = !!m.k; p.tier = int((m.k | 0) - 1, PICKS.length - 1);
@@ -2759,7 +4308,15 @@ async function onNet(m) {
     if (m.to !== G.save.id || !G.players.has(id)) return;
     /* лопнуть может только тот, кто только что держал */
     if (m.e === 'pop') { const h = G.lastHolder; if (h && h.id === id && G.time - h.at < 5) hurtMe('pop', nameOf(id)); }
-    else if (['ko', 'fall', 'weak'].includes(m.e)) hurtMe(m.e, nameOf(id));
+    else if (['ko', 'fall', 'weak', 'scratch'].includes(m.e)) hurtMe(m.e, nameOf(id));
+  } else if (m.t === 'gift') {
+    /* подарок друга-Санты: лежит и ждёт, кто откроет */
+    const p = G.players.get(id);
+    if (p && p.mon === SANTA && typeof m.g === 'string' && nums(m.p, 3) && nums(m.v, 3) && G.gifts.length < 12)
+      G.gifts.push({ id: m.g.slice(0, 24), owner: id, p: m.p.map(v => clamp(v, -100, 100)), v: m.v.map(v => clamp(v, -12, 12)), born: G.time, rest: false, opened: 0 });
+  } else if (m.t === 'open') {
+    const g = G.gifts.find(g => g.id === m.g);
+    if (g && !g.opened && G.players.has(id)) { g.opened = G.time; spark(V.add(g.p, [0, 0.25, 0]), [1, 0.85, 0.2], 24, 3); SFX.play('pop'); if (g.owner === G.save.id) toast(nameOf(id) + ' открыл твой подарок!', 'gift'); }
   } else if (m.t === 'throw') {
     const h = G.lastHolder;
     if (m.to === G.save.id && h && h.id === id && G.time - h.at < 1.5 && nums(m.v, 3)) { G.heldBy = null; G.freeUntil = G.time + 1; G.vel = m.v.map(v => clamp(v, -8, 8)); }
@@ -2796,7 +4353,10 @@ function netSend() {
     pi: pop ? pop.t.id : undefined, pp: pop ? Math.round((pop.t.puff || 0) * 100) / 100 : undefined,
     hk: G.hook.phase !== 'idle' ? G.hook.p.map(v => Math.round(v * 100) / 100) : undefined,
     m: myMon(), k: G.pick ? 1 + G.save.pickTier : 0, c: G.save.color, s: G.admin.body, e: +G.ext.toFixed(2), ea: +G.extA.toFixed(2), eb: +G.extB.toFixed(2), b: +G.bite.toFixed(2),
-    f: G.time < G.status.fallenUntil ? 1 : 0, w: G.time < G.status.weakUntil ? 1 : 0
+    f: G.time < G.status.fallenUntil ? 1 : 0, w: G.time < G.status.weakUntil ? 1 : 0,
+    ac: G.save.accWear || undefined, sv: G.shovel ? 1 : undefined, fc: G.fishCast, hc: G.hissCast, hs: G.time < G.hissUntil ? 1 : undefined, hy: G.hypno ? G.hypno.by : undefined,
+    sc: G.time < G.status.scaredUntil ? 1 : undefined, zz: G.time < G.status.sleepUntil ? 1 : undefined,
+    kt: G.kittens.length ? G.kittens.map(c => round2([...c.p, c.yaw])) : undefined
   });
 }
 function updateRemote(dt) {
@@ -2817,14 +4377,21 @@ function netInit() {
 /* ---------- надписи ---------- */
 function updateHud() {
   G.toasts = G.toasts.filter(t => t.until > G.time);
-  const lines = [`Ур. ${G.save.lv}  ·  Болты ${fmt(G.save.coins)}  ·  Мешок ${bagCount()}/${bagCap()}`];
+  const lines = [G.zone === 'winter' ? `❄ ${fmt(G.save.flakes)}  ·  Снег ${G.save.snow}/${winterBag()}  ·  Болты ${fmt(G.save.coins)}` : `Ур. ${G.save.lv}  ·  Болты ${fmt(G.save.coins)}  ·  Мешок ${bagCount()}/${bagCap()}`];
   if (G.zone === 'sandbox') lines.push(`${MONSTERS[myMon()].name}  ·  выбито: ${G.kills}`);
   if (G.pops.length) lines.push(`Надуваю… ${Math.max(1, Math.ceil(POP_TIME - (G.time - G.pops[0].start)))}`);
   if (G.heldBy) lines.push([...G.players.values()].some(p => p.pi === G.save.id) ? 'Тебя надувают!' : `Тебя держат! ${isVR() ? 'Грип' : 'Прыжок'}: вырваться`);
   else if (G.grab && !G.pops.length) lines.push('В лапах: ' + G.grab.t.name + (MONSTERS[myMon()].w === 'grab' ? ' · курок или A: надуть' : ''));
   if (G.stun.id) lines.push(`Шокер: ${Math.floor(G.stun.t)} из 10 секунд`);
-  if (G.time < G.status.fallenUntil) lines.push('Ты лежишь…');
-  else if (G.time < G.status.weakUntil) lines.push('Слабость: бегать нельзя');
+  if (G.zaps.size) lines.push(`Молнии: ${Math.floor(Math.max(...[...G.zaps.values()].map(z => z.t)))} из 5 секунд`);
+  if (seeing()) lines.push(`Олений взгляд: ещё ${Math.ceil(G.visionUntil - G.time)} с`);
+  const S = G.status;
+  if (G.hypno) lines.push('Рыбка! Управление не слушается');
+  else if (G.time < S.sleepUntil) lines.push('Ты спишь…');
+  else if (G.time < S.fallenUntil) lines.push('Ты лежишь…');
+  else if (G.time < S.weakUntil) lines.push('Слабость: бегать нельзя');
+  else if (G.time < S.scaredUntil) lines.push('Ты напуган: медленнее на 20%');
+  else if (G.time < S.slowUntil) lines.push('Слабость: медленнее на 30%');
   /* на экране пять строк: из подсказок берём самые свежие */
   const room = Math.max(1, 5 - lines.length);
   lines.push(...G.toasts.slice(-room).map(t => t.text));
@@ -2842,7 +4409,7 @@ function placeHud() {
   hud.q = q;
 }
 function label(c) {
-  const text = c.name + (G.time < c.fallenUntil ? ' · упал' : G.time < c.weakUntil ? ' · ослаблен' : '');
+  const text = c.name + (G.time < c.sleepUntil || c.zz ? ' · спит' : G.time < c.hypnoUntil || c.hy ? ' · заворожён' : G.time < c.fallenUntil ? ' · упал' : G.time < c.scaredUntil || c.sc ? ' · испуган' : G.time < c.weakUntil ? ' · ослаблен' : G.time < c.slowUntil ? ' · медленный' : '');
   if (!c.label) c.label = new Panel('label', 0.46, 0.09, 460, p => { p.rect(2, 2, p.cw - 4, p.ch - 4, 30, 'rgba(12,8,26,0.7)'); p.text(c.labelText, p.cw / 2, p.ch / 2 + 2, 40, '#fff'); });
   if (c.labelText !== text) { c.labelText = text; c.label.dirty = true; }
   const head = c.head.p, eye = headWorld();
@@ -2861,7 +4428,7 @@ function fallMatrix(c) {
 }
 function drawOther(c) {
   const puff = puffOf(c);
-  drawCat({ pick: c.pick, tier: c.tier, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, hook: c.hook, time: G.time + (c.way || 0), prefix: puff ? puffMatrix(c, puff) : G.time < c.fallenUntil ? fallMatrix(c) : null });
+  drawCat({ acc: c.ac, scared: c.sc || G.time < c.scaredUntil, shovel: c.sv, pick: c.pick, tier: c.tier, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, hook: c.hook, time: G.time + (c.way || 0), prefix: puff ? puffMatrix(c, puff) : G.time < c.fallenUntil ? fallMatrix(c) : null });
   if (G.time < c.weakUntil) for (let i = 0; i < 3; i++) {
     const a = G.time * 4 + i * 2.1;
     GFX.part('gem', null, c.head.p[0] + Math.cos(a) * 0.22, c.head.p[1] + 0.25, c.head.p[2] + Math.sin(a) * 0.22, 0.06, 0.06, 0.06, [1, 0.9, 0.2], 1);
@@ -2880,13 +4447,13 @@ function drawPreview() {
 const STAND_TAG = { name: '', head: { p: [STAND[0], 1.05, STAND[2]] }, s: 1, fallenUntil: 0, weakUntil: 0 };
 function standTag() {
   const i = G.term.look, m = MONSTERS[i];
-  STAND_TAG.name = m.name + (G.save.lv < m.lv ? ` · с ${m.lv} ур.` : G.save.mon === i ? ' · это ты' : ' · подойди');
+  STAND_TAG.name = m.name + (!owns(i) ? (m.price ? ` · ${fmt(m.price)} ❄` : ` · с ${m.lv} ур.`) : G.save.mon === i ? ' · это ты' : ' · подойди');
   return STAND_TAG;
 }
 /* все монстры на подставках в песочнице */
 function drawPedestals() {
   for (let i = 0; i < MONSTERS.length; i++) {
-    const [x, y, z] = pedestalAt(i), head = [x, y + 0.72, z], yq = Q.y(Math.PI + Math.sin(G.time * 0.6 + i) * 0.35);
+    const [x, y, z] = pedestalAt(i), head = [x, y + 0.72, z], yq = Q.y((i < ELF ? Math.PI : -Math.PI / 2) + Math.sin(G.time * 0.6 + i) * 0.35);
     const hands = showHands(i, head, yq);
     const wave = clamp(Math.sin(G.time * 1.6 + i) * 2 + 0.6, 0, 1), other = clamp(-Math.sin(G.time * 1.6 + i) * 2 + 0.6, 0, 1);
     drawCat({ mon: i, color: FUR_COLORS[G.save.color], s: 1, head: { p: head, q: yq }, hands, ext: wave, extA: wave, extB: other, bite: wave, time: G.time + i });
@@ -2922,7 +4489,9 @@ function drawWorld() {
     for (const b of G.beasts) if (G.time > b.deadUntil) drawBeast(b);
     drawGear(5.215, 0.21, -0.36, 0.14, G.gear); drawGear(5.215, 0.19, -0.11, 0.1, -G.gear * 1.4 + 0.4); drawGear(5.215, 0.22, 0.3, 0.13, G.gear);
     drawSwirl(PORTAL.x + 0.07, 1.05, PORTAL.z, 'z');
-  } else {
+    drawWPortal(); drawGates(); drawRiver();
+  } else if (zone === 'winter') drawWinter();
+  else {
     drawPedestals();
     drawSwirl(ARENA.x, 1.05, 8.93, 'x');
   }
@@ -2935,27 +4504,56 @@ function drawWorld() {
   }
   for (const b of G.bots) if (G.time > b.deadUntil && here(b)) drawOther(b);
   for (const p of G.players.values()) if (here(p)) drawOther(p);
-  const me = { pick: G.pick, tier: G.save.pickTier, mon: myMon(), color: FUR_COLORS[G.save.color], s: G.admin.body, head: { p: headWorld(), q: headQ() }, hands: myHands(), ext: G.ext, extA: G.extA, extB: G.extB, bite: G.bite, time: G.time, hook: G.hook.phase !== 'idle' ? G.hook.p : null };
+  const me = { acc: G.save.accWear, scared: G.time < G.status.scaredUntil, shovel: G.shovel || !!G.snowGame, pick: G.pick, tier: G.save.pickTier, mon: myMon(), color: FUR_COLORS[G.save.color], s: G.admin.body, head: { p: headWorld(), q: headQ() }, hands: myHands(), ext: G.ext, extA: G.extA, extB: G.extB, bite: G.bite, time: G.time, hook: G.hook.phase !== 'idle' ? G.hook.p : null };
   if (G.mode !== 'menu') drawCat(Object.assign({ first: true }, me));
   if (zone === 'main' && Math.abs(me.head.p[0]) < 7 && me.head.p[2] < 7) drawCat(Object.assign({ prefix: MIRROR }, me));
+  drawMagic(zone);
+}
+/* решётки на дверях, пока уровень мал */
+function drawGates() {
+  const red = [0.9, 0.12, 0.12];
+  for (const g of GATES) {
+    if (G.save.lv >= g.lv) continue;
+    for (let i = -4; i <= 4; i++) GFX.part('cyl', null, i * 0.33, -4.6, g.z, 0.07, 2.8, 0.07, red, 0.55);
+    for (const y of [-5.5, -3.75]) GFX.part('cube', null, 0, y, g.z, 3, 0.09, 0.1, red, 0.55);
+    GFX.part('cube', null, 0, -4.7, g.z, 0.5, 0.42, 0.14, [1, 0.8, 0.2], 0.6);
+    GFX.part('cube', null, 0, -4.73, g.z - 0.08, 0.07, 0.16, 0.02, [0.1, 0.05, 0.02]);
+    for (const k of [-0.13, 0.13]) GFX.part('cyl', null, k, -4.4, g.z, 0.06, 0.24, 0.06, [0.8, 0.82, 0.9], 0.3);
+    GFX.part('cube', null, 0, -4.27, g.z, 0.32, 0.06, 0.06, [0.8, 0.82, 0.9], 0.3);
+  }
+}
+/* вода с волнами и течением */
+function drawRiver() {
+  const T = G.time;
+  for (let i = 0; i < 14; i++) for (let j = 0; j < 7; j++) {
+    const w = Math.sin(T * 1.8 + i * 0.9 + j * 0.6) * 0.045;
+    GFX.part('cube', null, RIVER.x0 + 0.5 + i, RIVER.top - 0.07 + w, RIVER.z0 + 0.5 + j, 1.01, 0.04, 1.01, (i * 3 + j * 5) % 4 ? [0.06, 0.25, 0.48] : [0.09, 0.34, 0.6], 0.45);
+  }
+  for (let i = 0; i < 18; i++) GFX.part('cube', null, ((i * 2.37 + T * 0.45) % 13.6) - 6.8, RIVER.top + 0.005 + Math.sin(T * 2 + i) * 0.035, RIVER.z0 + 0.4 + (i * 0.83) % 6.2, 0.36, 0.012, 0.05, [0.62, 0.86, 1], 0.85);
 }
 function buildFrame() {
-  GFX.beginFrame(); drawWorld(); GFX.upload();
+  GFX.beginFrame(); drawWorld();
+  if (seeing()) drawVisionTargets();
+  GFX.upload();
   const zone = viewZone();
   G.labels = targets().filter(c => zoneAt(c.head.p) === zone).map(label);
   if (zone === 'sandbox') G.labels.push(...G.plates.map(label));
+  else if (zone === 'winter') G.labels.push(...winterTags().map(label));
   else G.labels.push(label(standTag()));
-  placeHud();
+  placeHud(); placeOverlays(); placeSnowGame();
   for (const p of Object.values(G.panels)) if (p.visible && p.dirty) p.redraw();
 }
 function renderView(vp, eye) {
-  GFX.drawScene(vp, eye, [eye[0], eye[1] + 0.35, eye[2]]);
+  const zone = viewZone();
+  GFX.drawScene(vp, eye, [eye[0], eye[1] + 0.35, eye[2]], zone === 'winter' ? WINTER_ENV : null);
   const P = G.panels;
-  const near = viewZone() === 'main' ? ['title', 'mirror', 'mine', 'help', 'deep', 'portal', 'terminal', 'computer', 'seller', 'shop', 'records'] : ['sandtitle', 'exit'];
+  const near = zone === 'winter' ? WINTER_PANELS : zone === 'sandbox' ? ['sandtitle', 'exit']
+    : ['title', 'mirror', 'mine', 'help', 'deep', 'portal', 'winter', 'gate1', 'river', 'gate2', 'terminal', 'computer', 'seller', 'shop', 'records'];
   for (const n of near) GFX.drawPanel(vp, P[n].model(), P[n].tex, false);
-  for (const l of G.labels) GFX.drawPanel(vp, l.model(), l.tex, false);
+  if (seeing()) GFX.drawXray(vp, eye);
+  for (const l of G.labels) GFX.drawPanel(vp, l.model(), l.tex, seeing());
   if (G.mode === 'menu') return;
-  for (const n of ['admin', 'hud', 'cursor']) if (P[n].visible) GFX.drawPanel(vp, P[n].model(), P[n].tex, true);
+  for (const n of ['snowring', 'snowarrow', 'veil', 'fishpic', 'claws', 'admin', 'hud', 'cursor']) if (P[n].visible) GFX.drawPanel(vp, P[n].model(), P[n].tex, true);
 }
 
 /* ---------- один шаг игры ---------- */
@@ -2963,8 +4561,9 @@ function update(dt) {
   G.time += dt;
   if (pressed(0, 'a')) { if (!isVR()) Scr.pitch = -0.13; toggleAdmin(); }
   if (pressed(0, 'b')) { toLobby(); toast('Ты в лобби', 'lobby'); }
-  if (pressed(1, 'stick') && G.zone === 'main' && G.time >= G.status.fallenUntil) {
-    G.pick = !G.pick; SFX.play('grab'); toast(G.pick ? 'Кирка в руке' : 'Кирка убрана', 'pick');
+  if (pressed(1, 'stick') && !helpless()) {
+    if (G.zone === 'main') { G.pick = !G.pick; SFX.play('grab'); toast(G.pick ? 'Кирка в руке' : 'Кирка убрана', 'pick'); }
+    else if (G.zone === 'winter') { G.shovelOff = !G.shovelOff; SFX.play('grab'); toast(G.shovelOff ? 'Лопата убрана' : 'Лопата в лапе', 'shovel'); }
   }
   if (Math.abs(In.turn) < 0.35) G.turnLatch = false;
   else if (Math.abs(In.turn) > 0.7 && !G.turnLatch) { G.turnLatch = true; turn(In.turn > 0 ? -Math.PI / 4 : Math.PI / 4); }
@@ -2977,12 +4576,14 @@ function update(dt) {
   G.panels.admin.visible = G.admin.open;
   abilities(dt, blocked);
   mining(dt);
+  winterUpdate(dt);
   grabbing();
   rain(dt);
   updateItems(dt);
   for (const b of G.bots) updateBot(b, dt);
   for (const b of G.beasts) updateBeast(b, dt);
   combat(dt);
+  magicUpdate(dt);
   updateRemote(dt);
   updatePops();
   updateHook(dt);
@@ -3010,6 +4611,8 @@ function readScreen(dt) {
   In.turn = 0; In.lift = (on('Space') ? 1 : 0) - (on('KeyC') ? 1 : 0); In.jump = on('Space');
   In.btn = [{ a: on('KeyX'), b: on('KeyY'), trigger: on('KeyR') }, { trigger: on('KeyF') || Scr.tapTrigger > 0, grip: on('KeyE'), a: on('Digit1'), b: on('Digit2'), stick: on('KeyQ') }];
 }
+
+const skyColor = () => viewZone() === 'winter' ? WINTER_ENV.fog : [0.035, 0.025, 0.07];
 
 /* ---------- VR ---------- */
 let xrSession = null, xrRef = null, rafId = 0, last = 0;
@@ -3052,7 +4655,7 @@ function xrFrame(t, frame) {
   buildFrame();
   const gl = GFX.gl, layer = session.renderState.baseLayer;
   gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-  gl.clearColor(0.035, 0.025, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.clearColor(...skyColor(), 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const s = 1 / G.admin.body;
   const inv = M4.mul(M4.create(), M4.trs(M4.create(), [0, 0, 0], Q.y(-G.rig.yaw), s, s, s), M4.trs(M4.create(), V.mul(G.rig.pos, -1), Q.id(), 1, 1, 1));
   for (const view of pose.views) {
@@ -3093,12 +4696,17 @@ function screenLoop(t) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const aspect = w / h;
   G.vfov = (aspect < 1 ? 92 : 68) * Math.PI / 180; G.hfov = 2 * Math.atan(Math.tan(G.vfov / 2) * aspect);
-  if (G.mode === 'screen') { readScreen(dt); update(dt); $('lbtn').hidden = G.pick || MONSTERS[myMon()].w !== 'spear'; }
+  if (G.mode === 'screen') {
+    readScreen(dt); update(dt);
+    $('lbtn').hidden = G.pick || G.shovel || MONSTERS[myMon()].w !== 'spear';
+    const tool = G.zone === 'winter' ? 'ЛОПАТА' : 'КИРКА';
+    if ($('pickbtn').textContent !== tool) $('pickbtn').textContent = tool;
+  }
   else { G.time += dt; for (const b of G.bots) updateBot(b, dt); }
   buildFrame();
   const gl = GFX.gl;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
-  gl.clearColor(0.035, 0.025, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.clearColor(...skyColor(), 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   let eye, q;
   if (G.mode === 'screen') { eye = headWorld(); q = headQ(); }
   else { eye = [Math.sin(G.time * 0.15) * 1.2 - 0.6, 1.5, 1.8]; q = Q.mul(Q.y(0.12 + Math.sin(G.time * 0.11) * 0.3), Q.x(-0.12)); }
@@ -3156,7 +4764,7 @@ function bindInput() {
 function boot() {
   try { GFX.init(canvas); }
   catch (e) { $('msg').textContent = 'Этот браузер не тянет 3D: ' + e.message; return; }
-  buildWorld(); makePanels(); makeBots(); makeBeasts(); netInit(); bindInput();
+  buildWorld(); makePanels(); makeWinterPanels(); makeMagicPanels(); makeBots(); makeBeasts(); netInit(); bindInput();
   if (G.save.adminKey && Admin.available()) Admin.use(G.save.adminKey).catch(() => {});
   toLobby();
   $('screen').addEventListener('click', startScreen);
