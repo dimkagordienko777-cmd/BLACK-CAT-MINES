@@ -43,6 +43,8 @@
   <button data-k="Digit1" style="right:108px; bottom:calc(82px + env(safe-area-inset-bottom))">A</button>
   <button data-k="Digit2" style="right:178px; bottom:calc(82px + env(safe-area-inset-bottom))">B</button>
   <button data-k="KeyQ" id="pickbtn" style="right:108px; bottom:calc(144px + env(safe-area-inset-bottom))">КИРКА</button>
+  <button data-k="KeyV" id="breakbtn" hidden style="right:108px; bottom:calc(206px + env(safe-area-inset-bottom))">СЛОМАТЬ</button>
+  <button data-k="KeyG" id="hurlbtn" hidden style="right:190px; bottom:calc(206px + env(safe-area-inset-bottom))">ШВЫР&shy;НУТЬ</button>
   <button data-k="KeyR" id="lbtn" hidden style="right:178px; bottom:calc(144px + env(safe-area-inset-bottom))">ЛЕВОЕ<br>КОПЬЁ</button>
   <button data-k="KeyX" style="right:14px; bottom:calc(176px + env(safe-area-inset-bottom))">X</button>
   <button data-k="KeyY" style="right:14px; bottom:calc(240px + env(safe-area-inset-bottom))">ЛОББИ</button>
@@ -366,8 +368,8 @@ const SFX = (() => {
     if (slide) o.frequency.linearRampToValueAtTime(Math.max(20, f + slide), t + dur);
     o.connect(env(vol, dur, t)); o.start(t); o.stop(t + dur);
   }
-  function noise(dur, freq, vol = 0.3) {
-    const t = ctx.currentTime, s = ctx.createBufferSource(), f = ctx.createBiquadFilter();
+  function noise(dur, freq, vol = 0.3, delay = 0) {
+    const t = ctx.currentTime + delay, s = ctx.createBufferSource(), f = ctx.createBiquadFilter();
     s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
     s.connect(f); f.connect(env(vol, dur, t)); s.start(t, Math.random() * 0.4); s.stop(t + dur);
   }
@@ -401,7 +403,8 @@ const SFX = (() => {
     drill: () => { tone(230, 0.2, 'sawtooth', 0.09, 60); tone(470, 0.2, 'square', 0.04, -70); noise(0.18, 3200, 0.1); },
     grind: () => { noise(0.3, 700, 0.3); tone(110, 0.3, 'sawtooth', 0.09, 45); },
     portal: () => { tone(260, 0.4, 'sine', 0.2, 620); tone(390, 0.35, 'sine', 0.12, 700, 0.07); },
-    join: () => { tone(600, 0.1, 'sine', 0.15); tone(900, 0.14, 'sine', 0.15, 0, 0.1); }
+    join: () => { tone(600, 0.1, 'sine', 0.15); tone(900, 0.14, 'sine', 0.15, 0, 0.1); },
+    crunch: () => { [[0, 1500], [0.045, 2900], [0.08, 800], [0.135, 2200], [0.2, 600]].forEach(([d, f]) => noise(0.055, f, 0.65, d)); tone(95, 0.22, 'triangle', 0.25, -40); }
   };
   return { init, play(n) { if (ctx && S[n]) S[n](); } };
 })();
@@ -896,6 +899,37 @@ const MONSTERS = [
 const HOOK = 8, TANK = 9, DRILL = 10, FISH = 11, SHOCK2 = 12, SCARY = 13, ELF = 14, DEER = 15, SANTA = 16;
 const FUR_COLORS = [[0.09, 0.08, 0.11], [0.92, 0.9, 0.86], [0.95, 0.55, 0.15], [0.5, 0.52, 0.56], [0.2, 0.45, 0.95], [0.97, 0.45, 0.7], [0.2, 0.75, 0.35], [0.55, 0.25, 0.85]];
 
+/* части кота: он разбирается, как игрушка */
+const PART = { HEAD: 1, ARM0: 2, ARM1: 4, LEG0: 8, LEG1: 16, TORSO: 32, ALL: 63 };
+const armThick = (mon, i) => (mon === 3 ? 0.095 : mon === TANK ? 0.12 : mon === SHOCK2 ? (i ? 0.165 : 0.085) : mon === SCARY ? 0.045 : mon === FISH ? 0.095 : 0.07);
+/* плечо и конец лапы */
+function armEnds(o, i) {
+  const s = o.s, yq = Q.y(Q.yaw(o.head.q)), bp = V.add(o.head.p, Q.rot(yq, [0, -0.36 * s, 0.07 * s]));
+  return [V.add(bp, Q.rot(yq, [(i ? 1 : -1) * (o.mon === TANK ? 0.235 : 0.165) * s, 0.11 * s, 0])), V.add(o.hands[i].p, Q.rot(o.hands[i].q, [0, 0, 0.04 * s]))];
+}
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+function armBasis(sh, end) {
+  const axis = V.norm(V.sub(end, sh)), side = V.norm(cross(axis, Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+  return [axis, side, cross(axis, side)];
+}
+/* дырка от дрели или прорезь от пилы: тёмная середина и светлый краешек. n: куда смотрит поверхность */
+function drawHole(F, p, n, k, h) {
+  const q = aimQ([-n[0], -n[1], -n[2]]), at = V.add(p, V.mul(n, 0.006 * k)), rim = [0.86, 0.82, 0.74], dark = [0.03, 0.02, 0.04];
+  if (h.slit) {
+    const r = Q.mul(q, Q.z(h.roll));
+    GFX.part('cube', F, p[0], p[1], p[2], 0.105 * k, 0.032 * k, 0.012 * k, rim, 0.3, r);
+    GFX.part('cube', F, at[0], at[1], at[2], 0.088 * k, 0.015 * k, 0.014 * k, dark, 0, r);
+  } else {
+    GFX.part('ball', F, p[0], p[1], p[2], 0.068 * k, 0.068 * k, 0.016 * k, rim, 0.3, q);
+    GFX.part('ball', F, at[0], at[1], at[2], 0.046 * k, 0.046 * k, 0.02 * k, dark, 0, q);
+  }
+}
+/* шарнир там, где часть отстегнулась */
+function peg(F, x, y, z, q, k = 1) {
+  GFX.part('cyl', F, x, y, z, 0.09 * k, 0.028 * k, 0.09 * k, [0.8, 0.78, 0.88], 0.25, q);
+  GFX.part('ball', F, x, y, z, 0.044 * k, 0.044 * k, 0.044 * k, [1, 0.78, 0.25], 0.4);
+}
+
 /* где сейчас опасная часть оружия (для попаданий) */
 function weaponSegments(mon, hands, s, ext, extA, extB) {
   const w = MONSTERS[mon].w, out = [];
@@ -1015,8 +1049,11 @@ function drawCat(o) {
 
   const kit = { ears, eye, fang, muzzle };
 
+  /* только отстёгнутая часть (only) или кот без каких-то частей (off) */
+  const only = o.only || 0, off = o.off || 0, on = b => only ? (only & b) !== 0 : !(off & b);
+
   /* голова (свою не рисуем, чтобы не мешала смотреть) */
-  if (!o.first) {
+  if (!o.first && on(PART.HEAD)) {
     if (o.mon >= FISH) drawNewHead(o, H, fur, kit);
     else if (o.mon === 0) {
       const open = o.ext || 0;
@@ -1146,6 +1183,7 @@ function drawCat(o) {
   }
 
   /* тело, лапки, хвост */
+  if (on(PART.TORSO)) {
   if (o.mon >= FISH) drawNewBody(o, B, fur, light);
   else if (o.mon === 1) {
     P('cube', B, 0, 0, 0, 0.29, 0.34, 0.22, metal);
@@ -1202,16 +1240,18 @@ function drawCat(o) {
     P('cube', B, 0.002, 0.028, -0.148, 0.095, 0.028, 0.016, yellow, 1, Q.z(0.15));
     P('cube', B, 0.016, -0.028, -0.146, 0.03, 0.11, 0.016, yellow, 1, Q.z(-0.6));
   }
+  }
   const legCol = o.mon === 6 ? [0.2, 0.25, 0.45] : o.mon === HOOK ? navy : o.mon === SANTA ? [0.85, 0.07, 0.09] : o.mon === ELF ? [0.2, 0.5, 0.2] : fur;
   const legW = o.mon === TANK ? 0.125 : o.mon === SCARY ? 0.055 : 0.09;
   const footCol = o.mon === 6 ? wood : o.mon === 1 ? darkMetal : o.mon === SANTA ? black : o.mon === ELF ? [0.55, 0.12, 0.08] : o.mon === DEER ? [0.25, 0.15, 0.08] : fur;
   for (const k of [-1, 1]) {
+    if (!on(k < 0 ? PART.LEG0 : PART.LEG1)) continue;
     const swing = Math.sin(T * 3 + k) * 0.12;
     P('cyl', B, k * 0.09, -0.245, 0, legW, 0.17, legW, o.mon === 4 && k < 0 ? metal : legCol, 0, Q.x(swing));
     P('ball', B, k * 0.09, -0.34, -0.03 - swing * 0.1, legW + 0.02, 0.075, 0.15, footCol);
     if (o.mon === ELF) { P('cone', B, k * 0.09, -0.3, -0.125 - swing * 0.1, 0.045, 0.1, 0.045, footCol, 0.1, Q.x(-0.75)); P('ball', B, k * 0.09, -0.255, -0.158 - swing * 0.1, 0.034, 0.034, 0.034, cGold, 0.7); }
   }
-  for (let i = 0; i < 9; i++) {
+  if (on(PART.TORSO)) for (let i = 0; i < 9; i++) {
     const t = i / 8, sz = 0.075 - t * 0.022;
     P('ball', B, Math.sin(T * 2.2 + t * 2.5) * 0.09 * t, -0.15 + t * t * 0.34 - t * 0.05, 0.12 + t * 0.29 - t * t * 0.04, sz, sz, sz * 1.25, i > 6 && o.mon !== DRILL ? mine : fur);
   }
@@ -1221,14 +1261,13 @@ function drawCat(o) {
   const sleeve = sweater || (o.mon === 6 ? [0.72, 0.1, 0.1] : o.mon === SANTA ? [0.85, 0.07, 0.09] : o.mon === ELF ? [0.12, 0.5, 0.17] : o.mon === FISH ? [0.96, 0.96, 0.93] : null);
   const armL = sleeve || (o.mon === 4 ? metal : fur);
   const armR = sleeve || fur;
-  const thick = i => (o.mon === 3 ? 0.095 : o.mon === TANK ? 0.12 : o.mon === SHOCK2 ? (i ? 0.165 : 0.085) : o.mon === SCARY ? 0.045 : o.mon === FISH ? 0.095 : 0.07);
   for (const i of [0, 1]) {
+    if (!on(i ? PART.ARM1 : PART.ARM0)) continue;
     const k = i ? 1 : -1, F0 = hands[i];
     /* у Танка лапищи побольше */
     const F = o.mon === TANK ? M4.mul(M4.create(), F0, M4.trs(M4.create(), [0, 0, 0], Q.id(), 1.4, 1.4, 1.4)) : F0;
-    const sh = V.add(bp, Q.rot(yq, [k * (o.mon === TANK ? 0.235 : 0.165) * s, 0.11 * s, 0]));
-    const end = V.add(o.hands[i].p, Q.rot(o.hands[i].q, [0, 0, 0.04 * s]));
-    GFX.seg(sh, end, thick(i) * s, i ? armR : armL, 0, pre);
+    const [sh, end] = armEnds(o, i);
+    GFX.seg(sh, end, armThick(o.mon, i) * s, i ? armR : armL, 0, pre);
     if (o.mon === SHOCK2 && i === 1) for (let n = 0; n < 4; n++) {
       /* медные витки и бицепс на накачанной лапе */
       const at = V.lerp(sh, end, 0.3 + n * 0.19), along = upTo(V.sub(end, sh));
@@ -1253,7 +1292,7 @@ function drawCat(o) {
     }
     P('ball', F, 0, -0.045, -0.008, 0.062, 0.022, 0.064, pink, 0.2);
   }
-  const R = hands[1];
+  const R = hands[1], wk = on(PART.ARM1) ? kind : null;
   const saw = e => {
     if (e < 0.02) return;
     P('cube', R, 0, 0, -0.07, 0.12, 0.13, 0.12, orange);
@@ -1271,25 +1310,26 @@ function drawCat(o) {
     P('cube', R, 0, 0, -0.42 * e, 0.14 * e, 0.3 * e, 0.14 * e, [0.46, 0.45, 0.52]);
     for (const y of [-0.12, 0.12]) P('cube', R, 0, y * e, -0.42 * e, 0.152 * e, 0.035 * e, 0.152 * e, darkMetal);
   };
-  if (kind === 'pick') drawPick(R, o.tier || 0, T);
-  if (kind === 'shovel') drawShovel(R);
-  if (kind === 'saw') saw(o.ext || 0);
-  if (kind === 'hammer') hammer(1);
-  if (kind === 'hybrid') { saw(o.extA || 0); hammer(o.extB || 0); }
-  if (kind === 'axe') {
+  if (wk === 'pick') drawPick(R, o.tier || 0, T);
+  if (wk === 'shovel') drawShovel(R);
+  if (wk === 'saw') saw(o.ext || 0);
+  if (wk === 'hammer') hammer(1);
+  if (wk === 'hybrid') { saw(o.extA || 0); hammer(o.extB || 0); }
+  if (wk === 'axe') {
     P('cyl', R, 0, 0, -0.19, 0.055, 0.42, 0.055, wood, 0, flat);
     P('cube', R, 0, -0.07, -0.4, 0.032, 0.2, 0.13, steel);
     P('cube', R, 0, -0.18, -0.4, 0.014, 0.045, 0.18, white, 0.25);
     P('cube', R, 0, 0.055, -0.4, 0.055, 0.07, 0.09, darkMetal);
   }
   if (kind === 'spear') hands.forEach((F, i) => {
+    if (!on(i ? PART.ARM1 : PART.ARM0)) return;
     const e = (i ? o.extB : o.extA) || 0;
     if (e <= 0.02) return;
     P('cone', F, 0, 0, -0.11, 0.15, 0.1, 0.15, crimson, 0.2, flat);
     P('cyl', F, 0, 0, -0.08 - 0.33 * e, 0.036, 0.66 * e, 0.036, wood, 0, flat);
     P('cone', F, 0, 0, -0.08 - 0.75 * e, 0.085, 0.18 * e, 0.085, steel, 0.25, flat);
   });
-  if (kind === 'hook') {
+  if (wk === 'hook') {
     /* кожаная манжета вместо лапы; крюк либо на ней, либо летит на цепи */
     P('cyl', R, 0, 0, 0.015, 0.12, 0.11, 0.12, leather, 0, flat);
     P('cyl', R, 0, 0, -0.045, 0.132, 0.024, 0.132, [0.86, 0.66, 0.22], 0.3, flat);
@@ -1304,7 +1344,7 @@ function drawCat(o) {
       drawGrapple(sub(R, [0, 0, -0.2], Q.id()));
     }
   }
-  if (kind === 'drill') {
+  if (wk === 'drill') {
     /* мотор и крутящееся сверло */
     const e = o.ext || 0, spin = e > 0.3 ? T * 24 : 0.5;
     P('cyl', R, 0, 0, 0.0, 0.155, 0.13, 0.155, deepRed, 0, flat);
@@ -1316,7 +1356,7 @@ function drawCat(o) {
       P('cyl', R, 0, 0, -0.12 - t * 0.29, d, 0.018, d, i % 2 ? white : darkMetal, i % 2 ? 0.25 : 0, Q.mul(Q.z(spin + i * 1.1), Q.x(-Math.PI / 2 + 0.3)));
     }
   }
-  if (kind === 'stun') {
+  if (wk === 'stun') {
     const e = o.ext || 0;
     P('cyl', R, 0, 0, 0.09, 0.13, 0.2, 0.13, metal, 0, flat);
     P('cyl', R, 0, 0, 0.0, 0.145, 0.03, 0.145, yellow, 0.5, flat);
@@ -1328,13 +1368,13 @@ function drawCat(o) {
       for (let i = 0; i < 4; i++) P('cube', R, -0.03 + i * 0.02, (Math.random() - 0.5) * 0.07, -0.09 - 0.25 * e + (Math.random() - 0.5) * 0.05, 0.022, 0.008, 0.008, Math.random() < 0.5 ? yellow : [0.5, 1, 1], 1, Q.z((Math.random() - 0.5) * 2));
     }
   }
-  if (kind === 'fish' && (o.ext || 0) > 0.05) {
+  if (wk === 'fish' && (o.ext || 0) > 0.05) {
     /* рыбка выныривает из лапы */
     const e = o.ext;
     drawFish(R, 0.4 + e * 0.9, T, 0, 0.05 * e, -0.06 - 0.2 * e);
     for (let i = 0; i < 5; i++) { const a = T * 4 + i * 1.3; P('ball', R, Math.cos(a) * 0.14 * e, 0.05 + ((T * 0.9 + i * 0.2) % 1) * 0.22, -0.26 + Math.sin(a) * 0.1, 0.022, 0.022, 0.022, [0.6, 0.85, 1], 0.9); }
   }
-  if (kind === 'santa') {
+  if (wk === 'santa') {
     P('cyl', R, 0, 0, 0.02, 0.12, 0.1, 0.12, cWhite, 0.2, flat);
     P('ball', R, 0, 0, -0.035, 0.1, 0.095, 0.085, black);
     if (o.hook) {
@@ -1345,7 +1385,7 @@ function drawCat(o) {
       drawCane(pre ? M4.mul(M4.create(), pre, tip) : tip, 1.05);
     } else drawCane(sub(R, [0, 0, -0.08], Q.id()));
   }
-  if (kind === 'zap2') {
+  if (wk === 'zap2') {
     /* огромная перчатка с тремя электродами */
     const e = o.ext || 0, dark = [0.2, 0.22, 0.29];
     P('cube', R, 0, 0, 0.03, 0.2, 0.18, 0.19, dark);
@@ -1360,8 +1400,25 @@ function drawCat(o) {
     P('ball', R, 0, 0, -0.16, 0.05 + e * 0.07 + Math.sin(T * 30) * 0.012, 0.05 + e * 0.07, 0.05 + e * 0.07, [0.8, 1, 1], 1);
     for (let i = 0; i < 4 + e * 8; i++) P('cube', R, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, -0.2 - Math.random() * 0.14, 0.06, 0.008, 0.008, Math.random() < 0.5 ? [1, 0.95, 0.35] : cCyan, 1, Q.z(Math.random() * 3));
   }
-  if (o.acc) drawAccessories(o, H, B);
-  if (o.scared) drawScared(o, H, B, fur);
+  if (o.acc && !only) drawAccessories(o, H, B);
+  if (o.scared && !only && !off) drawScared(o, H, B, fur);
+
+  for (const h of o.holes || []) {
+    if (!on(h.part)) continue;
+    if (h.part === PART.ARM0 || h.part === PART.ARM1) {
+      const i = h.part === PART.ARM1 ? 1 : 0, [sh, end] = armEnds(o, i), [, side, up] = armBasis(sh, end);
+      const n = V.add(V.mul(side, Math.cos(h.ang)), V.mul(up, Math.sin(h.ang)));
+      drawHole(pre, V.add(V.lerp(sh, end, h.u), V.mul(n, armThick(o.mon, i) * s / 2 + 0.002)), n, s, h);
+    } else drawHole(h.part === PART.HEAD ? H : B, h.p, h.n, 1, h);
+  }
+  if (off || only) {
+    /* шарниры: на туловище там, где чего-то нет, и на самих отстёгнутых частях */
+    const body = !only || (only & PART.TORSO), mark = b => body ? !on(b) : (only & b) !== 0;
+    const side = Q.z(Math.PI / 2);
+    if (mark(PART.HEAD)) { if (body) peg(B, 0, 0.2, -0.055); else peg(H, 0, -0.14, 0.02); }
+    for (const [b, k] of [[PART.ARM0, -1], [PART.ARM1, 1]]) if (mark(b)) peg(B, k * (o.mon === TANK ? 0.235 : 0.165), 0.11, 0, side);
+    for (const [b, k] of [[PART.LEG0, -1], [PART.LEG1, 1]]) if (mark(b)) peg(B, k * 0.09, body ? -0.19 : -0.155, 0);
+  }
   /* клыки перед глазами при укусе (вид от первого лица) */
   if (o.first && kind === 'bite' && o.bite > 0.02) for (let i = 0; i < 6; i++) {
     const x = -0.09 + i * 0.036, y = 0.13 - o.bite * 0.055;
@@ -2212,7 +2269,7 @@ function makePanels() {
 
   sign('title', 2.4, 0.55, [['BLACK CAT MINES', 66, '#ffd36b']], [-2.3, 2.3, -5.97], 0);
   sign('portal', 1.3, 0.34, [['ПЕСОЧНИЦА', 56, '#d7a8ff']], [-5.96, 2.45, PORTAL.z], Math.PI / 2);
-  sign('sandtitle', 3.4, 1.15, [['ПЕСОЧНИЦА', 84, '#ffd36b'], ['подойди к монстру на подставке', 46, '#8ff0c0'], ['грипом хватай котов и кидай', 46, '#d7a8ff'], ['и выбивай всех', 46, '#fff']], [ARENA.x, 3.2, -8.96], 0);
+  sign('sandtitle', 3.4, 1.15, [['ПЕСОЧНИЦА', 84, '#ffd36b'], ['подойди к монстру на подставке', 46, '#8ff0c0'], ['боты: зелёная кнопка зовёт, красная убирает', 46, '#d7a8ff'], ['хватай, разбирай и швыряй!', 46, '#fff']], [ARENA.x, 3.2, -8.96], 0);
   sign('exit', 1.3, 0.34, [['В ЛОББИ', 60, '#d7a8ff']], [ARENA.x, 2.5, 8.9], Math.PI);
   sign('mirror', 1.4, 0.3, [['ЗЕРКАЛО', 50, '#c9b8ff']], [2.2, 2.75, -5.97], 0);
   sign('mine', 2.2, 0.55, [['ШАХТА ▼', 70, '#8ff0c0'], ['копай киркой · сдавай в машину', 32, '#fff']], [0, 3.45, 5.96], Math.PI);
@@ -2474,16 +2531,23 @@ function countKill() {
 /* ---------- хватание ---------- */
 /* пойманный кот висит чуть дальше лапы, лицом к тому, кто держит, и болтает лапками */
 /* reach: насколько дальше лапы; с телефона дальше, чтобы кот не закрывал весь экран */
-const HOLD_REACH = { vr: 0.3, phone: 0.75 };
+const HOLD_REACH = { vr: 0.24, phone: 0.75 };
 function holdPose(hand, holder, s, reach = HOLD_REACH.vr) {
   const f = Q.rot(hand.q, [0, 0, -1]);
   let ahead = [f[0], 0, f[2]];
   if (Math.hypot(ahead[0], ahead[2]) < 0.35) ahead = [hand.p[0] - holder[0], 0, hand.p[2] - holder[2]];
   ahead = V.norm(ahead);
   const p = [hand.p[0] + ahead[0] * reach, hand.p[1] + 0.15 * s, hand.p[2] + ahead[2] * reach];
-  const q = Q.y(Math.atan2(p[0] - holder[0], p[2] - holder[2]));
+  return dangle(p, Q.y(Math.atan2(p[0] - holder[0], p[2] - holder[2])), s);
+}
+function dangle(p, q, s) {
   const wig = Math.sin(G.time * 9) * 0.07;
   return { head: { p, q }, hands: [-1, 1].map(k => ({ p: V.add(p, Q.rot(q, [k * 0.21 * s, (-0.52 + k * wig) * s, -0.1 * s])), q })) };
+}
+/* бот в лапах на телефоне: близко перед глазами, чтобы тапать по частям */
+function phonePose(s) {
+  const f = Q.rot(headQ(), [0, 0, -1]), c = V.add(headWorld(), V.mul(f, 0.9));
+  return dangle([c[0], c[1] + 0.2 * s, c[2]], Q.y(Math.atan2(f[0], f[2])), s);
 }
 /* в VR: кот у самой лапы */
 function catNear(h) {
@@ -2511,22 +2575,19 @@ function take(t, hand) {
   else t.heldByMe = true;
   SFX.play('meow'); toast('Поймал: ' + t.name, 'grab');
 }
-function release(throwIt) {
+function release(throwIt, vel) {
   const g = G.grab;
   if (!g) return;
   G.grab = null;
   /* в VR бросок как махнул лапой, на телефоне вперёд по взгляду */
-  let v = [0, 0, 0];
-  if (throwIt && isVR()) {
-    const a = g.trail[0], b = g.trail[g.trail.length - 1];
-    if (a && b.at > a.at) v = V.mul(V.sub(b.p, a.p), 1.4 / (b.at - a.at));
-  } else if (throwIt) v = V.add(V.mul(Q.rot(headQ(), [0, 0, -1]), 4.5), [0, 2, 0]);
+  let v = vel || [0, 0, 0];
+  if (!vel && throwIt) v = isVR() ? swing(g.trail) : gentleThrow();
   const len = V.len(v);
   if (len > 8) v = V.mul(v, 8 / len);
   const t = g.t;
   /* молот или топор не должны выбить того, кого только что бросил */
   G.hitCool[t.id] = G.time + 0.8;
-  if (t.bot) { t.held = false; if (alive(t)) { t.air = v; t.airSince = G.time; } }
+  if (t.bot) { t.held = false; t.hard = len > HARD_THROW; if (alive(t)) { t.air = v; t.airSince = G.time; } }
   else { t.heldByMe = false; Net.send({ t: 'throw', to: t.id, v: v.map(x => Math.round(x * 100) / 100) }); }
   if (len > 2) SFX.play('slash');
 }
@@ -2536,19 +2597,24 @@ function grabUpdate() {
   for (const h of [0, 1]) if (!down(h, 'grip')) G.gripUsed[h] = false;
   const can = G.zone === 'sandbox' && !helpless() && !G.heldBy;
   if (G.grab && (!can || !alive(G.grab.t))) release(false);
-  if (!can) return;
+  if (!can) { dropPiece(0, [0, 0, 0]); dropPiece(1, [0, 0, 0]); G.pulling = null; return; }
+  const used = toyInput();
   if (G.grab) {
     const h = G.grab.hand;
     if (isVR() ? !down(h, 'grip') : pressed(h, 'grip')) release(true);
-  } else for (const h of [0, 1]) {
+  } else if (!used) for (const h of [0, 1]) {
     const ready = isVR() ? down(h, 'grip') && !G.gripUsed[h] : pressed(h, 'grip');
-    if (!ready || G.items.some(it => it.held === h && !it.gone)) continue;
+    if (!ready || G.hold[h] || G.items.some(it => it.held === h && !it.gone)) continue;
     const t = isVR() ? catNear(h) : catAhead();
     if (t) { G.gripUsed[h] = true; take(t, h); break; }
+    /* на полу лежит отстёгнутая часть: можно поднять */
+    const pc = isVR() ? pieceNear(h) : pieceAhead();
+    if (pc) { G.gripUsed[h] = true; holdPiece(pc, h); break; }
   }
+  carryPieces();
   const g = G.grab;
   if (!g) return;
-  const t = g.t, pose = holdPose({ p: handWorld(g.hand), q: isVR() ? handQ(g.hand) : headQ() }, headWorld(), t.s, isVR() ? HOLD_REACH.vr : HOLD_REACH.phone);
+  const t = g.t, pose = !isVR() && t.bot ? phonePose(t.s) : holdPose({ p: handWorld(g.hand), q: isVR() ? handQ(g.hand) : headQ() }, headWorld(), t.s, isVR() ? HOLD_REACH.vr : HOLD_REACH.phone);
   t.head = pose.head; t.hands = pose.hands;
   g.trail.push({ p: pose.head.p, at: G.time });
   while (g.trail.length > 2 && G.time - g.trail[0].at > 0.12) g.trail.shift();
@@ -2559,9 +2625,11 @@ function grabUpdate() {
 /* брошенный бот летит, падает, чуть лежит и идёт обратно на свой маршрут */
 function flyBot(b, dt) {
   b.air = [b.air[0], Math.max(-10, b.air[1] - 9.8 * dt), b.air[2]];
-  const r = World.resolve(V.add(bodyOf(b), V.mul(b.air, dt)), 0.2 * b.s);
-  let floor = false;
-  for (const n of r.normals) { const into = V.dot(b.air, n); if (into < 0) b.air = V.sub(b.air, V.mul(n, into * 1.3)); if (n[1] > 0.7) floor = true; }
+  const r = World.resolve(V.add(bodyOf(b), V.mul(b.air, dt)), 0.2 * b.s), vel = b.air;
+  let floor = false, hit = 0;
+  for (const n of r.normals) { const into = V.dot(b.air, n); if (into < 0) { hit = Math.max(hit, -into); b.air = V.sub(b.air, V.mul(n, into * 1.3)); } if (n[1] > 0.7) floor = true; }
+  /* сильно швырнули (или упал с большой высоты): всё себе сломал */
+  if (hit > (b.hard ? 1.5 : 5.5)) { b.head = { p: [r.p[0], r.p[1] + 0.36 * b.s, r.p[2]], q: b.head.q }; poseBot(b, 0); breakApart(b, vel); return; }
   if (floor) b.air = V.mul(b.air, 0.7);
   b.head = { p: [r.p[0], r.p[1] + 0.36 * b.s, r.p[2]], q: b.head.q };
   poseBot(b, 0);
@@ -2728,6 +2796,7 @@ function dragged(dt) {
 /* при переходе в другое место всё отпускаем */
 function dropAll() {
   release(false); dropHook(); magicReset();
+  dropPiece(0, [0, 0, 0]); dropPiece(1, [0, 0, 0]); G.pulling = null;
   for (const p of G.pops) p.t.puff = 0;
   G.pops = []; G.heldBy = G.pulled = null;
 }
@@ -3631,6 +3700,316 @@ function placeSnowGame() {
   stick(P.snowarrow, 0.615, size, size, 0, -0.06, -g.a);
 }
 
+/* Разборные коты: кнопки ботов в песочнице, отстёгивание частей, дырки от пилы и дрели, хруст. Крови нет: коты как игрушки */
+const CONSOLE = [ARENA.x - 1.7, 0.62, 2.3], SPAWN_PAD = [ARENA.x - 1.9, 0, 0.7];
+const MAX_SAND = 6, HOLES_TO_BREAK = 8, HARD_THROW = 3.8, PIECE_LIFE = 25, PULL_FAR = 0.22;
+const SPAWN_LOOKS = [[2, 1], [4, 2], [0, 5], [7, 6], [5, 3], [6, 0]];
+const PART_R = { [PART.HEAD]: 0.15, [PART.TORSO]: 0.16, [PART.ARM0]: 0.085, [PART.ARM1]: 0.085, [PART.LEG0]: 0.09, [PART.LEG1]: 0.09 };
+
+Object.assign(G, { pieces: [], hold: [null, null], pulling: null, holeCool: {}, spawned: 0, padAt: -9, sandCount: 0 });
+
+const partsOf = mask => [PART.HEAD, PART.TORSO, PART.ARM0, PART.ARM1, PART.LEG0, PART.LEG1].filter(b => mask & b);
+const partsLeft = t => PART.ALL & ~(t.off || 0);
+/* где сейчас часть кота (для хватания, тапа и дырок) */
+function partAt(t, bit) {
+  if (bit === PART.HEAD) return t.head.p;
+  const s = t.s, yq = Q.y(Q.yaw(t.head.q)), bp = V.add(t.head.p, Q.rot(yq, [0, -0.36 * s, 0.07 * s]));
+  if (bit === PART.TORSO) return bp;
+  if (bit === PART.ARM0 || bit === PART.ARM1) { const [sh, end] = armEnds(t, bit === PART.ARM1 ? 1 : 0); return V.lerp(sh, end, 0.65); }
+  return V.add(bp, Q.rot(yq, [(bit === PART.LEG0 ? -0.09 : 0.09) * s, -0.28 * s, 0]));
+}
+/* мелкие крошки, как от игрушки */
+function chips(p, c, n) {
+  for (let i = 0; i < n; i++) G.sparks.push({ p: p.slice(), v: [(Math.random() - 0.5) * 2.4, Math.random() * 2, (Math.random() - 0.5) * 2.4], c, life: 0.5 + Math.random() * 0.5, s: 0.02 + Math.random() * 0.02 });
+  if (G.sparks.length > 400) G.sparks.splice(0, G.sparks.length - 400);
+}
+
+/* ---------- кнопки: зелёная зовёт бота, красная убирает ---------- */
+const sandBots = () => G.bots.filter(b => b.spawned);
+function spawnBot() {
+  if (sandBots().length >= MAX_SAND) { toast(`Больше ${MAX_SAND} ботов нельзя: сначала убери`, 'spawn'); SFX.play('deny'); return; }
+  const n = G.spawned++, [mon, color] = SPAWN_LOOKS[n % SPAWN_LOOKS.length];
+  const b = newBot(SAND_PATHS[n % SAND_PATHS.length], 0, mon, color, 3, 'sand' + n);
+  Object.assign(b, { spawned: true, waitUntil: G.time + 5, stray: G.time + 25 });
+  b.head = { p: [SPAWN_PAD[0], EYE, SPAWN_PAD[2]], q: Q.y(Math.PI) };
+  poseBot(b, 0); G.bots.push(b); G.padAt = G.time;
+  burst(bodyOf(b), [0.4, 1, 0.5]); SFX.play('poof'); toast('Появился: ' + b.name, 'spawn');
+}
+function removeBot() {
+  const list = sandBots(), b = list[list.length - 1];
+  if (!b && !G.pieces.length) { toast('Убирать некого', 'spawn'); SFX.play('deny'); return; }
+  G.pieces = []; G.hold = [null, null]; G.pulling = null;
+  if (b) { burst(bodyOf(b), [1, 0.35, 0.3]); gone(b); toast('Убрал: ' + b.name, 'spawn'); } else toast('Убрал всё, что отвалилось', 'spawn');
+  SFX.play('poof');
+}
+/* бота больше нет: всё, что его держало, отпускает */
+function gone(b) {
+  if (G.grab && G.grab.t === b) G.grab = null;
+  if (G.hook.t === b) dropHook();
+  b.held = b.hooked = false; b.deadUntil = Infinity;
+  G.bots = G.bots.filter(x => x !== b);
+}
+/* бот сломан: из песочницы пропадает насовсем, лобби-боты потом возвращаются */
+function botDied(t) {
+  countKill();
+  if (t.spawned) { gone(t); return; }
+  if (G.grab && G.grab.t === t) G.grab = null;
+  if (G.hook.t === t) dropHook();
+  resetBot(t); t.deadUntil = G.time + t.again;
+}
+function makeToyPanels() {
+  const p = new Panel('botbtns', 0.86, 0.48, 640, paintBotButtons, CONSOLE, 0);
+  p.q = Q.x(-0.6); p.clickable = true;
+  G.panels.botbtns = p;
+}
+function paintBotButtons(p) {
+  const c = p.c, cy = p.ch * 0.63, R = p.ch * 0.27;
+  p.rect(4, 4, p.cw - 8, p.ch - 8, 30, 'rgba(24,14,44,0.97)', '#f2b63d', 6);
+  p.text(`БОТЫ: ${sandBots().length} из ${MAX_SAND}`, p.cw / 2, 46, 38, '#ffd36b');
+  for (const [id, fx, col, dark, label, fn] of [['spawn', 0.27, '#2fc862', '#11602a', 'ПОЯВИТЬ', spawnBot], ['remove', 0.73, '#ea3f3f', '#761818', 'УБРАТЬ', removeBot]]) {
+    const x = p.cw * fx, dy = p.hover === id ? 4 : 0;
+    p.btn(id, x - R * 1.45, cy - R * 1.12, R * 2.9, R * 2.24, '', fn, { fill: 'rgba(0,0,0,0)', ring: 'rgba(0,0,0,0)' });
+    for (const [d, fill] of [[10, dark], [dy, col]]) { c.beginPath(); c.arc(x, cy + d, R, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); }
+    p.text(label, x, cy + dy, 28, '#fff', 'center', R * 1.85);
+  }
+}
+function drawConsole() {
+  const P = GFX.part, [x, , z] = CONSOLE;
+  P('cube', null, x, 0.2, z - 0.09, 0.74, 0.4, 0.14, [0.24, 0.19, 0.4]);
+  P('cube', null, x, 0.41, z - 0.09, 0.8, 0.03, 0.18, [0.95, 0.7, 0.24], 0.4);
+  /* кружок на полу, где бот появляется */
+  const glow = Math.max(0, 1 - (G.time - G.padAt) / 1.2);
+  P('cyl', null, SPAWN_PAD[0], 0.008, SPAWN_PAD[2], 0.62, 0.012, 0.62, [0.14, 0.62, 0.3], 0.55 + glow * 0.45);
+  P('cyl', null, SPAWN_PAD[0], 0.012, SPAWN_PAD[2], 0.48, 0.012, 0.48, [0.1, 0.14, 0.18]);
+  if (glow > 0) for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2 + G.time * 3; P('cube', null, SPAWN_PAD[0] + Math.cos(a) * 0.32, (1 - glow) * 1.3, SPAWN_PAD[2] + Math.sin(a) * 0.32, 0.04, 0.04, 0.04, [0.45, 1, 0.55], 1); }
+}
+
+/* ---------- части, которые отстегнулись ---------- */
+/* часть рисуется той же позой кота, что была в момент отрыва, и переносится куда надо */
+function makePiece(t, mask, v = [0, 0, 0]) {
+  const pose = { mon: t.mon, color: t.color, s: t.s, head: { p: t.head.p.slice(), q: t.head.q.slice() }, hands: t.hands.map(h => ({ p: h.p.slice(), q: h.q.slice() })) };
+  const pts = partsOf(mask).map(b => partAt(pose, b)), c = pts.reduce((a, p) => V.add(a, V.mul(p, 1 / pts.length)), [0, 0, 0]);
+  const spin = () => (Math.random() - 0.5) * 9;
+  const pc = { pose, mask, c, holes: (t.holes || []).filter(h => mask & h.part), p: c.slice(), q: Q.id(), v: v.slice(), w: [spin(), spin(), spin()], r: PART_R[mask] || 0.18, until: G.time + PIECE_LIFE, held: -1, anim: G.time + (t.way || 0) };
+  G.pieces.push(pc);
+  if (G.pieces.length > 36) G.pieces.splice(G.pieces.findIndex(x => x.held < 0), 1);
+  return pc;
+}
+/* кот разлетается на части: хруст */
+function breakApart(t, vel = [0, 0, 0]) {
+  const mid = partAt(t, PART.TORSO), j = () => (Math.random() - 0.5) * 1.6;
+  for (const bit of partsOf(partsLeft(t))) {
+    const out = V.sub(partAt(t, bit), mid);
+    makePiece(t, bit, [vel[0] * 0.4 + out[0] * 6 + j(), 1.3 + Math.random() * 1.7, vel[2] * 0.4 + out[2] * 6 + j()]);
+  }
+  chips(mid, burstColor(t.mon, t.color), 14);
+  SFX.play('crunch'); toast('Хрусь! Сломался: ' + t.name, 'ko');
+  botDied(t);
+}
+/* большой кусок (туловище с лапами) от сильного удара рассыпается */
+function shatter(pc) {
+  G.pieces = G.pieces.filter(x => x !== pc);
+  const j = () => (Math.random() - 0.5) * 2.2;
+  for (const bit of partsOf(pc.mask)) {
+    const at = partAt(pc.pose, bit);
+    G.pieces.push(Object.assign({}, pc, { mask: bit, c: at, p: V.add(pc.p, Q.rot(pc.q, V.sub(at, pc.c))), holes: pc.holes.filter(h => h.part === bit), r: PART_R[bit], v: [pc.v[0] * 0.5 + j(), 1 + Math.random() * 1.5, pc.v[2] * 0.5 + j()], w: [j() * 4, j() * 4, j() * 4], held: -1, rest: false, hard: false, until: G.time + PIECE_LIFE }));
+  }
+  chips(pc.p, burstColor(pc.pose.mon, pc.pose.color), 10);
+  SFX.play('crunch');
+}
+function smashPiece(pc) {
+  if (pc.held >= 0) { G.hold[pc.held] = null; pc.held = -1; }
+  if (partsOf(pc.mask).length > 1) { shatter(pc); return; }
+  G.pieces = G.pieces.filter(x => x !== pc);
+  chips(pc.p, burstColor(pc.pose.mon, pc.pose.color), 14); SFX.play('crunch');
+}
+const pieceMatrix = pc => M4.mul(M4.create(), M4.trs(M4.create(), pc.p, pc.q, 1, 1, 1), M4.trs(M4.create(), V.mul(pc.c, -1), Q.id(), 1, 1, 1));
+function drawPieces(zone) {
+  for (const pc of G.pieces) {
+    if (zoneAt(pc.p) !== zone) continue;
+    const a = pc.pose;
+    drawCat({ mon: a.mon, color: FUR_COLORS[a.color], s: a.s, head: a.head, hands: a.hands, only: pc.mask, holes: pc.holes, ext: 0, extA: 0, extB: 0, bite: 0, time: pc.anim, prefix: pieceMatrix(pc) });
+  }
+}
+function updatePieces(dt) {
+  for (const pc of [...G.pieces]) {
+    if (pc.held >= 0 || pc.rest) continue;
+    pc.v = [pc.v[0], Math.max(-10, pc.v[1] - 9.8 * dt), pc.v[2]];
+    const res = World.resolve(V.add(pc.p, V.mul(pc.v, dt)), pc.r * 0.75);
+    let hit = 0, floor = false;
+    for (const n of res.normals) { const into = V.dot(pc.v, n); if (into < 0) { hit = Math.max(hit, -into); pc.v = V.sub(pc.v, V.mul(n, into * 1.45)); } if (n[1] > 0.7) floor = true; }
+    pc.p = res.p;
+    if (pc.hard && hit > 1.2) { pc.hard = false; if (partsOf(pc.mask).length > 1) { shatter(pc); continue; } SFX.play('crunch'); }
+    else if (hit > 2.4) SFX.play('hit');
+    if (floor) { pc.v = V.mul(pc.v, Math.pow(0.03, dt)); pc.w = V.mul(pc.w, Math.pow(0.004, dt)); }
+    const a = V.len(pc.w) * dt;
+    if (a > 1e-4) { const ax = V.norm(pc.w), sn = Math.sin(a / 2), q = Q.mul([ax[0] * sn, ax[1] * sn, ax[2] * sn, Math.cos(a / 2)], pc.q), l = Math.hypot(...q); pc.q = q.map(v => v / l); }
+    if (floor && V.len(pc.v) < 0.25 && V.len(pc.w) < 1) pc.rest = true;
+  }
+  const old = G.pieces.filter(pc => pc.held < 0 && (G.time > pc.until || pc.p[1] < -14));
+  if (!old.length) return;
+  for (const pc of old) chips(pc.p, burstColor(pc.pose.mon, pc.pose.color), 5);
+  G.pieces = G.pieces.filter(pc => !old.includes(pc));
+}
+function updateToys(dt) {
+  updatePieces(dt);
+  const n = sandBots().length;
+  if (n !== G.sandCount) { G.sandCount = n; dirty('botbtns'); }
+}
+
+/* ---------- держать часть, тянуть, ломать в руках ---------- */
+function partNear(t, p) {
+  let best = 0, near = 0.15 * Math.max(1, G.admin.body);
+  for (const bit of partsOf(partsLeft(t))) { const d = V.dist(p, partAt(t, bit)) - PART_R[bit] * 0.5; if (d < near) { best = bit; near = d; } }
+  return best;
+}
+function pieceNear(h) {
+  const p = handWorld(h);
+  let best = null, near = 0.22 * Math.max(1, G.admin.body);
+  for (const pc of G.pieces) { if (pc.held >= 0 || zoneAt(pc.p) !== 'sandbox') continue; const d = V.dist(p, pc.p) - pc.r * 0.5; if (d < near) { best = pc; near = d; } }
+  return best;
+}
+function pieceAhead() {
+  const head = headWorld(), f = Q.rot(headQ(), [0, 0, -1]), fwd = V.norm([f[0], 0, f[2]]);
+  let best = null, near = 1.5 * Math.max(1, G.admin.body);
+  for (const pc of G.pieces) {
+    if (pc.held >= 0 || zoneAt(pc.p) !== 'sandbox') continue;
+    const v = V.sub(pc.p, head), flat = Math.hypot(v[0], v[2]);
+    if (flat < near && Math.abs(v[1]) < 1.3 && (flat < 0.35 || V.dot([v[0] / flat, 0, v[2] / flat], fwd) > 0.8)) { best = pc; near = flat; }
+  }
+  return best;
+}
+const gripQ = h => isVR() ? handQ(h) : headQ();
+function holdPiece(pc, h) {
+  if (G.hold[h]) dropPiece(h, [0, 0, 0]);
+  pc.held = h; pc.rest = false; pc.hard = false; pc.grip = Q.mul(Q.inv(gripQ(h)), pc.q); pc.trail = [];
+  G.hold[h] = pc; SFX.play('grab');
+}
+const swing = trail => { const a = trail[0], b = trail[trail.length - 1]; return a && b.at > a.at ? V.mul(V.sub(b.p, a.p), 1.4 / (b.at - a.at)) : [0, 0, 0]; };
+function dropPiece(h, v) {
+  const pc = G.hold[h];
+  if (!pc) return;
+  G.hold[h] = null;
+  const len = V.len(v);
+  Object.assign(pc, { held: -1, rest: false, v: len > 8 ? V.mul(v, 8 / len) : v, hard: len > HARD_THROW, until: G.time + PIECE_LIFE });
+  if (len > 2) SFX.play('slash');
+}
+const gentleThrow = () => V.add(V.mul(Q.rot(headQ(), [0, 0, -1]), 2.2), [0, 1.6, 0]);
+const hardThrow = () => V.add(V.mul(Q.rot(headQ(), [0, 0, -1]), 7.5), [0, 1.2, 0]);
+/* всё, что делают руками с котом и частями. true: это нажатие грипа уже занято */
+function toyInput() {
+  const g = G.grab && G.grab.t.bot ? G.grab : null;
+  if (isVR()) {
+    /* курок той руки, что держит: сломать прямо в руках */
+    if (g && pressed(g.hand, 'trigger')) { breakApart(g.t); return false; }
+    for (const h of [0, 1]) if (G.hold[h]) {
+      if (pressed(h, 'trigger')) smashPiece(G.hold[h]);
+      else if (!down(h, 'grip')) dropPiece(h, swing(G.hold[h].trail));
+    }
+    if (!g) { G.pulling = null; return false; }
+    /* вторая рука хватает часть и тянет */
+    const o = 1 - g.hand;
+    if (G.pulling && (G.pulling.t !== g.t || !down(o, 'grip'))) G.pulling = null;
+    if (!G.pulling && down(o, 'grip') && !G.gripUsed[o] && !G.hold[o]) {
+      const bit = partNear(g.t, handWorld(o));
+      if (bit) { G.pulling = { t: g.t, bit }; G.gripUsed[o] = true; SFX.play('grab'); }
+    }
+    if (G.pulling && V.dist(handWorld(o), partAt(g.t, G.pulling.bit)) > PULL_FAR * Math.max(1, G.admin.body)) {
+      const [out, keep] = detach(g.t, G.pulling.bit);
+      holdPiece(out, o);
+      if (keep) holdPiece(keep, g.hand);
+      G.pulling = null;
+    }
+    return false;
+  }
+  /* на телефоне: СЛОМАТЬ, ШВЫРНУТЬ и ВЗЯТЬ */
+  if (pressed(1, 'smash')) { if (g) breakApart(g.t); else if (G.hold[1]) smashPiece(G.hold[1]); }
+  if (pressed(1, 'hurl')) { if (G.grab) release(true, hardThrow()); else if (G.hold[1]) dropPiece(1, hardThrow()); }
+  if (G.hold[1] && !G.grab && pressed(1, 'grip')) { dropPiece(1, gentleThrow()); return true; }
+  return false;
+}
+function carryPieces() {
+  for (const h of [0, 1]) {
+    const pc = G.hold[h];
+    if (!pc) continue;
+    const q = gripQ(h);
+    pc.p = isVR() ? V.add(handWorld(h), Q.rot(q, [0, 0, -0.09])) : V.add(headWorld(), Q.rot(q, [0.1, -0.12, -0.75]));
+    pc.q = Q.mul(q, pc.grip); pc.v = [0, 0, 0];
+    pc.trail.push({ p: pc.p, at: G.time });
+    while (pc.trail.length > 2 && G.time - pc.trail[0].at > 0.12) pc.trail.shift();
+  }
+}
+/* отстёгиваем часть. Без головы или пополам кот выключается: остаются две половинки */
+function detach(t, bit) {
+  let out, keep = null;
+  if (bit === PART.HEAD || bit === PART.TORSO) {
+    const all = partsLeft(t), a = bit === PART.HEAD ? PART.HEAD : all & ~PART.HEAD;
+    out = makePiece(t, a);
+    if (all & ~a) keep = makePiece(t, all & ~a);
+    toast(bit === PART.HEAD ? 'Щёлк! Голова отстегнулась' : 'Щёлк! Разобрал пополам', 'ko');
+    botDied(t);
+  } else {
+    out = makePiece(t, bit);
+    t.off = (t.off || 0) | bit;
+    t.holes = (t.holes || []).filter(h => h.part !== bit);
+  }
+  SFX.play('pop');
+  return [out, keep];
+}
+/* телефон: тап по части кота, которого держишь */
+function tapPart(o, d) {
+  const g = G.grab;
+  if (!g || !g.t.bot) return false;
+  let best = 0, score = 1.3;
+  for (const bit of partsOf(partsLeft(g.t))) {
+    const v = V.sub(partAt(g.t, bit), o), k = V.dot(v, d), off = V.len(V.sub(v, V.mul(d, k))) / PART_R[bit];
+    if (k > 0 && off < score) { best = bit; score = off; }
+  }
+  if (!best) return false;
+  const hand = g.hand, [out, keep] = detach(g.t, best);
+  const away = V.sub(partAt(out.pose, partsOf(out.mask)[0]), partAt(out.pose, PART.TORSO));
+  out.v = [away[0] * 4, 1.6, away[2] * 4];
+  if (keep) holdPiece(keep, hand);
+  return true;
+}
+
+/* ---------- дырки от пилы и дрели ---------- */
+function addHole(t, from, slit) {
+  const have = partsOf(partsLeft(t)), j = () => Math.random() - 0.5;
+  let bit = have[0], best = 9;
+  for (const b of have) { const d = V.dist(from, partAt(t, b)) - PART_R[b] + Math.random() * 0.25; if (d < best) { best = d; bit = b; } }
+  const h = { part: bit, slit, roll: Math.random() * Math.PI };
+  if (bit === PART.ARM0 || bit === PART.ARM1) {
+    const [sh, end] = armEnds(t, bit === PART.ARM1 ? 1 : 0), [, side, up] = armBasis(sh, end), v = V.sub(from, sh);
+    h.u = 0.3 + Math.random() * 0.5; h.ang = Math.atan2(V.dot(v, up), V.dot(v, side)) + j() * 1.6;
+  } else {
+    const yq = Q.y(Q.yaw(t.head.q)), q = bit === PART.HEAD ? t.head.q : yq;
+    const mid = bit === PART.HEAD ? t.head.p : partAt(t, PART.TORSO);
+    const l = V.mul(Q.rot(Q.inv(q), V.sub(from, mid)), 1 / t.s);
+    if (bit === PART.HEAD || bit === PART.TORSO) {
+      const R = bit === PART.HEAD ? [0.155, 0.137, 0.143] : t.mon === TANK ? [0.24, 0.19, 0.155] : t.mon === SCARY ? [0.12, 0.2, 0.1] : [0.168, 0.21, 0.138];
+      const n = V.norm([l[0] / R[0], l[1] / R[1], l[2] / R[2]]), dir = V.norm([n[0] + j() * 1.3, n[1] * 0.4 + j() * 1.1, n[2] + j() * 0.6]);
+      h.p = [dir[0] * R[0], dir[1] * R[1], dir[2] * R[2]];
+      h.n = V.norm([dir[0] / R[0], dir[1] / R[1], dir[2] / R[2]]);
+    } else {
+      const x = bit === PART.LEG0 ? -0.09 : 0.09, r = (t.mon === TANK ? 0.125 : t.mon === SCARY ? 0.055 : 0.09) / 2, a = Math.atan2(l[2], l[0] - x) + j() * 1.6;
+      h.n = [Math.cos(a), 0, Math.sin(a)];
+      h.p = [x + h.n[0] * r, -0.245 + j() * 0.11, h.n[2] * r];
+    }
+  }
+  (t.holes || (t.holes = [])).push(h);
+  chips(partAt(t, bit), burstColor(t.mon, t.color), 3);
+}
+/* пила или дрель по боту: дырка за дыркой, после восьмой он ломается */
+function drillBot(t, sg) {
+  if ((G.holeCool[t.id] || 0) > G.time) return;
+  G.holeCool[t.id] = G.time + 0.22;
+  const ab = V.sub(sg.b, sg.a), k = clamp(V.dot(V.sub(bodyOf(t), sg.a), ab) / (V.dot(ab, ab) || 1), 0, 1);
+  addHole(t, touches(sg, t) ? V.add(sg.a, V.mul(ab, k)) : headWorld(), sg.kind === 'saw');
+  SFX.play('hit');
+  if (t.holes.length >= HOLES_TO_BREAK) breakApart(t);
+}
+
 /* Главный файл: управление (VR и экран), движение, добыча, бой, сеть, отрисовка */
 const canvas = document.getElementById('game');
 const $ = id => document.getElementById(id);
@@ -3716,9 +4095,9 @@ function checkZone() {
     G.pick = G.inMine = G.shovel = false; G.pedestal = G.wstand = -1; G.kills = 0; G.snowGame = null;
     SFX.play('portal'); G.tapTarget = null;
     if (zone === 'sandbox') {
-      toast('Подойди к монстру на подставке и стань им!', 'zone');
-      if (!isVR()) toast('Чтобы ударить: тапни по боту или жми КУРОК', 'how');
-      toast(isVR() ? 'Грипом хватай котов и кидай!' : 'Кнопка ВЗЯТЬ: схватить кота, ещё раз: бросить', 'grab');
+      toast('Ботов зови зелёной кнопкой, красная убирает', 'zone');
+      toast(isVR() ? 'Грипом бери кота, другой рукой отстёгивай части' : 'ВЗЯТЬ кота и тапай по частям. Удар: КУРОК', 'how');
+      toast('Подойди к монстру на подставке и стань им!', 'grab');
     } else if (zone === 'winter') {
       toast('Зима! Выйди из домика на снег', 'zone');
       toast('Копай, лепи снеговиков и копи ❄', 'how');
@@ -3877,6 +4256,8 @@ function handleTap(tap) {
   const best = rayPanels(o, d, 8);
   if (best) { if (best.btn) press(best.panel, best.btn); return; }
   if (G.snowGame) { pressSnow(); return; }
+  /* тап по части кота в лапах отстёгивает её */
+  if (G.zone === 'sandbox' && tapPart(o, d)) return;
   Scr.punch = 0.25; Scr.tapTrigger = 0.2;
   const foe = rayTarget(o, d, 2.6);
   G.tapTarget = foe; G.tapUntil = G.time + 0.3;
@@ -4028,6 +4409,8 @@ function combat(dt) {
     }
     const sg = segs.find(x => touches(x, t)) || (t === aimed ? segs[0] : null);
     if (!sg) continue;
+    /* пила и дрель по боту делают дырочки */
+    if (t.bot && (sg.kind === 'saw' || sg.kind === 'drill')) { drillBot(t, sg); continue; }
     if (sg.kind === 'stun') { if (!G.stun.id || G.stun.id === t.id) shocked = t; }
     else { G.hitCool[t.id] = G.time + rest; SFX.play(sg.kind === 'hammer' ? 'boom' : 'slash'); hitTarget(t, 'ko'); }
   }
@@ -4069,17 +4452,15 @@ const SAND_PATHS = [
   [[-7, 1.5], [-3, 7], [-6.5, 7.5], [-7.5, 4.5]],
   [[-2, -4.7], [2, -4.7], [2.5, -1], [-2.5, -1]]
 ].map(path => path.map(([x, z]) => [ARENA.x + x, z]));
-function makeBots() {
-  /* again: через сколько секунд выбитый бот возвращается */
-  const bot = (path, way, mon, color, again, i) => ({
-    id: 'bot' + i, bot: true, name: 'Бот ' + MONSTERS[mon].name, path, way, mon, color, again, s: 1,
+/* again: через сколько секунд выбитый бот возвращается */
+function newBot(path, way, mon, color, again, id) {
+  return { id, bot: true, name: 'Бот ' + MONSTERS[mon].name, path, way, mon, color, again, s: 1,
     head: { p: [path[way][0], EYE, path[way][1]], q: Q.id() }, hands: [],
-    ext: 0, extA: 0, extB: 0, bite: 0, deadUntil: 0, fallenUntil: 0, weakUntil: 0
-  });
-  G.bots = [
-    ...[[0, 0, 2], [3, 1, 4], [5, 6, 5]].map(([way, mon, color], i) => bot(PATH, way, mon, color, 5, i)),
-    ...[[2, 1], [4, 2], [0, 5], [7, 6]].map(([mon, color], i) => bot(SAND_PATHS[i], 0, mon, color, 3, i + 3))
-  ];
+    ext: 0, extA: 0, extB: 0, bite: 0, deadUntil: 0, fallenUntil: 0, weakUntil: 0, off: 0, holes: [] };
+}
+function makeBots() {
+  /* в лобби боты ходят сами, в песочницу их зовут кнопкой */
+  G.bots = [[0, 0, 2], [3, 1, 4], [5, 6, 5]].map(([way, mon, color], i) => newBot(PATH, way, mon, color, 5, 'bot' + i));
   for (const b of G.bots) poseBot(b, 0);
   G.plates = MONSTERS.map((m, i) => { const [x, y, z] = pedestalAt(i); return { name: m.name, head: { p: [x, y + 0.74, z] }, s: 1, fallenUntil: 0, weakUntil: 0 }; });
 }
@@ -4094,6 +4475,14 @@ function updateBot(b, dt) {
   }
   if (b.held || b.hooked) return;
   if (b.air) { flyBot(b, dt); return; }
+  /* без ноги далеко не уйдёшь: так и лежит */
+  if (b.off & (PART.LEG0 | PART.LEG1)) b.fallenUntil = Infinity;
+  /* только что появился: стоит и смотрит на тебя */
+  if (G.time < b.waitUntil) {
+    const me = headWorld();
+    if (G.time >= b.fallenUntil) b.head.q = Q.y(Math.atan2(b.head.p[0] - me[0], b.head.p[2] - me[2]));
+    poseBot(b, 0); return;
+  }
   let move = 0;
   if (G.time < b.openingUntil && b.openingAt) b.head.q = Q.y(Math.atan2(b.head.p[0] - b.openingAt[0], b.head.p[2] - b.openingAt[2]));
   if (G.time >= b.fallenUntil && !(G.time < b.hypnoUntil) && !(G.time < b.openingUntil)) {
@@ -4112,9 +4501,15 @@ function updateBot(b, dt) {
   }
   poseBot(b, move);
 }
+function resetBot(b) {
+  Object.assign(b, { fallenUntil: 0, weakUntil: 0, puff: 0, stray: 0, hypnoUntil: 0, sleepUntil: 0, slowUntil: 0, scaredUntil: 0, openingUntil: 0, clawUntil: 0, held: false, hooked: false, hard: false, air: null, off: 0, holes: [] });
+}
 function affectBot(b, effect) {
-  if (effect === 'ko') { burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof'); b.deadUntil = G.time + b.again; b.fallenUntil = b.weakUntil = b.puff = b.stray = b.hypnoUntil = b.sleepUntil = b.slowUntil = b.scaredUntil = b.openingUntil = b.clawUntil = 0; b.held = b.hooked = false; b.air = null; }
-  else if (effect === 'fall') b.fallenUntil = G.time + 2;
+  if (effect === 'ko') {
+    burst(bodyOf(b), burstColor(b.mon, b.color)); SFX.play('poof');
+    if (b.spawned) gone(b);
+    else { resetBot(b); b.deadUntil = G.time + b.again; }
+  } else if (effect === 'fall') b.fallenUntil = G.time + 2;
   else { b.fallenUntil = 0; b.weakUntil = G.time + 5; }
 }
 
@@ -4163,7 +4558,7 @@ function grabbing() {
     /* отпустил над машиной — сдал, в другом месте — в мешок */
     if (!down(h, 'grip')) { G.took[h] = false; for (const it of G.items) if (it.held === h && !it.gone) { if (overMachine(it.p)) feed(it); else collect(it); } continue; }
     /* одно нажатие — один кристалл, чтобы дождь админа нельзя было сгрести пачкой */
-    if (G.took[h] || helpless() || (G.grab && G.grab.hand === h)) continue;
+    if (G.took[h] || helpless() || G.hold[h] || (G.grab && G.grab.hand === h)) continue;
     const p = handWorld(h);
     let best = null, near = reach;
     for (const it of G.items) {
@@ -4428,7 +4823,7 @@ function fallMatrix(c) {
 }
 function drawOther(c) {
   const puff = puffOf(c);
-  drawCat({ acc: c.ac, scared: c.sc || G.time < c.scaredUntil, shovel: c.sv, pick: c.pick, tier: c.tier, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, hook: c.hook, time: G.time + (c.way || 0), prefix: puff ? puffMatrix(c, puff) : G.time < c.fallenUntil ? fallMatrix(c) : null });
+  drawCat({ off: c.off, holes: c.holes, acc: c.ac, scared: c.sc || G.time < c.scaredUntil, shovel: c.sv, pick: c.pick, tier: c.tier, mon: c.mon, color: FUR_COLORS[c.color], s: c.s, head: c.head, hands: c.hands, ext: c.ext, extA: c.extA, extB: c.extB, bite: c.bite, hook: c.hook, time: G.time + (c.way || 0), prefix: puff ? puffMatrix(c, puff) : G.time < c.fallenUntil ? fallMatrix(c) : null });
   if (G.time < c.weakUntil) for (let i = 0; i < 3; i++) {
     const a = G.time * 4 + i * 2.1;
     GFX.part('gem', null, c.head.p[0] + Math.cos(a) * 0.22, c.head.p[1] + 0.25, c.head.p[2] + Math.sin(a) * 0.22, 0.06, 0.06, 0.06, [1, 0.9, 0.2], 1);
@@ -4494,6 +4889,7 @@ function drawWorld() {
   else {
     drawPedestals();
     drawSwirl(ARENA.x, 1.05, 8.93, 'x');
+    drawConsole();
   }
   for (const it of G.items) P('gem', null, it.p[0], it.p[1], it.p[2], 0.09, 0.15, 0.09, CRYSTALS[it.type].c, 0.6, Q.y(it.rest ? it.spin : it.spin + G.time * 7));
   for (const k of G.sparks) {
@@ -4504,6 +4900,7 @@ function drawWorld() {
   }
   for (const b of G.bots) if (G.time > b.deadUntil && here(b)) drawOther(b);
   for (const p of G.players.values()) if (here(p)) drawOther(p);
+  drawPieces(zone);
   const me = { acc: G.save.accWear, scared: G.time < G.status.scaredUntil, shovel: G.shovel || !!G.snowGame, pick: G.pick, tier: G.save.pickTier, mon: myMon(), color: FUR_COLORS[G.save.color], s: G.admin.body, head: { p: headWorld(), q: headQ() }, hands: myHands(), ext: G.ext, extA: G.extA, extB: G.extB, bite: G.bite, time: G.time, hook: G.hook.phase !== 'idle' ? G.hook.p : null };
   if (G.mode !== 'menu') drawCat(Object.assign({ first: true }, me));
   if (zone === 'main' && Math.abs(me.head.p[0]) < 7 && me.head.p[2] < 7) drawCat(Object.assign({ prefix: MIRROR }, me));
@@ -4547,7 +4944,7 @@ function renderView(vp, eye) {
   const zone = viewZone();
   GFX.drawScene(vp, eye, [eye[0], eye[1] + 0.35, eye[2]], zone === 'winter' ? WINTER_ENV : null);
   const P = G.panels;
-  const near = zone === 'winter' ? WINTER_PANELS : zone === 'sandbox' ? ['sandtitle', 'exit']
+  const near = zone === 'winter' ? WINTER_PANELS : zone === 'sandbox' ? ['sandtitle', 'exit', 'botbtns']
     : ['title', 'mirror', 'mine', 'help', 'deep', 'portal', 'winter', 'gate1', 'river', 'gate2', 'terminal', 'computer', 'seller', 'shop', 'records'];
   for (const n of near) GFX.drawPanel(vp, P[n].model(), P[n].tex, false);
   if (seeing()) GFX.drawXray(vp, eye);
@@ -4587,6 +4984,7 @@ function update(dt) {
   updateRemote(dt);
   updatePops();
   updateHook(dt);
+  updateToys(dt);
   updateSparks(dt);
   G.gear += dt * (G.time < G.machineUntil ? 7 : 0.6);
   netSend();
@@ -4609,7 +5007,7 @@ function readScreen(dt) {
   const on = n => !!(Scr.keys[n] || Scr.hold[n]);
   In.move = [clamp((on('KeyD') ? 1 : 0) - (on('KeyA') ? 1 : 0) + Scr.joy[0], -1, 1), clamp((on('KeyS') ? 1 : 0) - (on('KeyW') ? 1 : 0) + Scr.joy[1], -1, 1)];
   In.turn = 0; In.lift = (on('Space') ? 1 : 0) - (on('KeyC') ? 1 : 0); In.jump = on('Space');
-  In.btn = [{ a: on('KeyX'), b: on('KeyY'), trigger: on('KeyR') }, { trigger: on('KeyF') || Scr.tapTrigger > 0, grip: on('KeyE'), a: on('Digit1'), b: on('Digit2'), stick: on('KeyQ') }];
+  In.btn = [{ a: on('KeyX'), b: on('KeyY'), trigger: on('KeyR') }, { trigger: on('KeyF') || Scr.tapTrigger > 0, grip: on('KeyE'), a: on('Digit1'), b: on('Digit2'), stick: on('KeyQ'), smash: on('KeyV'), hurl: on('KeyG') }];
 }
 
 const skyColor = () => viewZone() === 'winter' ? WINTER_ENV.fog : [0.035, 0.025, 0.07];
@@ -4701,6 +5099,8 @@ function screenLoop(t) {
     $('lbtn').hidden = G.pick || G.shovel || MONSTERS[myMon()].w !== 'spear';
     const tool = G.zone === 'winter' ? 'ЛОПАТА' : 'КИРКА';
     if ($('pickbtn').textContent !== tool) $('pickbtn').textContent = tool;
+    /* пока что-то в лапах: кнопки СЛОМАТЬ и ШВЫРНУТЬ */
+    $('breakbtn').hidden = $('hurlbtn').hidden = !(G.zone === 'sandbox' && ((G.grab && G.grab.t.bot) || G.hold[1]));
   }
   else { G.time += dt; for (const b of G.bots) updateBot(b, dt); }
   buildFrame();
@@ -4764,7 +5164,7 @@ function bindInput() {
 function boot() {
   try { GFX.init(canvas); }
   catch (e) { $('msg').textContent = 'Этот браузер не тянет 3D: ' + e.message; return; }
-  buildWorld(); makePanels(); makeWinterPanels(); makeMagicPanels(); makeBots(); makeBeasts(); netInit(); bindInput();
+  buildWorld(); makePanels(); makeWinterPanels(); makeMagicPanels(); makeToyPanels(); makeBots(); makeBeasts(); netInit(); bindInput();
   if (G.save.adminKey && Admin.available()) Admin.use(G.save.adminKey).catch(() => {});
   toLobby();
   $('screen').addEventListener('click', startScreen);
